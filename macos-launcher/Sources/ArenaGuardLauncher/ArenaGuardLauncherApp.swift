@@ -9,7 +9,9 @@ final class LauncherModel: ObservableObject {
     @Published var projectPath: String { didSet { persist() } }
     @Published var sdkPath: String { didSet { persist() } }
     @Published var profiles: [AccountProfile] { didSet { persist() } }
-    @Published var selectedProfileID: UUID { didSet { persist() } }
+    @Published var selectedProfileID: UUID { didSet { persist(); sessionAccountUUID = "" } }
+    // Input only for this launch; never written to settings.json.
+    @Published var sessionAccountUUID: String = ""
     @Published var airProfile: String = "desktop"
     @Published var isRunning: Bool = false
     @Published var status: String = "Ready"
@@ -34,6 +36,8 @@ final class LauncherModel: ObservableObject {
         profiles = restoredProfiles
         let recoveredSelected = recovered?.selectedProfileID
         selectedProfileID = restoredProfiles.first(where: { $0.id == recoveredSelected })?.id ?? restoredProfiles[0].id
+        // Rewrite older settings.json without UUIDs.
+        persist()
     }
 
     var selectedProfile: AccountProfile? { profiles.first(where: { $0.id == selectedProfileID }) }
@@ -47,12 +51,14 @@ final class LauncherModel: ObservableObject {
         let new = AccountProfile(name: "New profile")
         profiles.append(new)
         selectedProfileID = new.id
+        sessionAccountUUID = ""
     }
 
     func removeProfile() {
         guard profiles.count > 1 else { return }
         profiles.removeAll(where: { $0.id == selectedProfileID })
         selectedProfileID = profiles[0].id
+        sessionAccountUUID = ""
     }
 
     func pickProject() {
@@ -86,14 +92,18 @@ final class LauncherModel: ObservableObject {
     func launch() {
         guard !isRunning, let profile = selectedProfile else { return }
         errorMessage = nil
+        var runDirectory: URL?
         do {
+            var launchProfile = profile
+            launchProfile.accountUUID = sessionAccountUUID
             let plan = try LauncherRuntime.prepare(
                 projectURL: LauncherRuntime.expand(projectPath),
                 sdkURL: LauncherRuntime.expand(sdkPath),
-                profile: profile,
+                profile: launchProfile,
                 supportURL: supportURL,
                 airProfile: airProfile
             )
+            runDirectory = plan.runtimeRootURL
             let logsFolder = supportURL.appendingPathComponent("Logs", isDirectory: true)
             try FileManager.default.createDirectory(at: logsFolder, withIntermediateDirectories: true)
             let formatter = DateFormatter()
@@ -136,13 +146,17 @@ final class LauncherModel: ObservableObject {
                     try? self.logHandle?.close()
                     self.logHandle = nil
                     self.gameProcess = nil
+                    // Remove the temporary UUID-bearing config after game exits.
+                    try? FileManager.default.removeItem(at: plan.runtimeRootURL)
                 }
             }
             try process.run()
             gameProcess = process
             isRunning = true
             status = "Running"
+            sessionAccountUUID = ""
         } catch {
+            if let runDirectory { try? FileManager.default.removeItem(at: runDirectory) }
             errorMessage = error.localizedDescription
             status = "Launch failed"
             isRunning = false
@@ -243,11 +257,11 @@ struct LauncherView: View {
                     LabeledContent("Profile name") {
                         TextField("My ArenaGuard", text: profileField(\.name))
                     }
-                    LabeledContent("Account UUID") {
-                        TextField("Optional UUID for your own account", text: profileField(\.accountUUID))
+                    LabeledContent("Account UUID (this launch)") {
+                        TextField("Optional own-account UUID; not saved", text: $model.sessionAccountUUID)
                     }
                     pathRow("SWF build", path: profileField(\.swfPath), action: { model.pickSWF() })
-                    Text("Leave SWF build blank to use app/wormix-mobile.swf from the project. Each profile can use a different existing SWF. The UUID is saved locally but the current game SWF does not read it dynamically yet.")
+                    Text("Leave SWF build blank to use app/wormix-mobile.swf from the project. Each profile can use a different existing SWF. The UUID is held only for this launch and cleared after launching. The current game SWF does not read it dynamically yet.")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Picker("Platform hint", selection: profileField(\.platformHint)) {
