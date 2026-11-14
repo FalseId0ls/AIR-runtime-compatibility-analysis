@@ -101,6 +101,55 @@ You can verify the IPA structure:
 
     python3 build_ipa.py --inspect .arena-ios-aot/ArenaGuard-iOS-AOT.ipa
 
+## Match the official App Store iPhone + iPad build
+
+Your official App Store-installed ArenaGuard (in /Applications/ArenaGuard.app/Wrapper/arena-mobile.app) has UIDeviceFamily=[1,2], while the first experimental AOT IPA had [1]. The builder now adds both iPhone and iPad support by default via the AIR application descriptor iPhone/InfoAdditions node. This requires rebuilding the IPA; manually editing the signed IPA invalidates the signature.
+
+The official executable targets iOS 15.0 and was linked with SDK 26.2; our experimental executable targets iOS 13.0 and was linked with SDK 17.0. The different SDK version is not by itself proof of incompatibility.
+
+To prepare a new universal iPhone/iPad descriptor:
+
+    cd ~/Downloads/ArenaGuard_AIR_recovery
+    curl -fL https://raw.githubusercontent.com/FalseId0ls/arena-runtime-toolkit/arena-ios-aot/ios-aot/build_ipa.py -o build_ipa.py
+    python3 build_ipa.py --project "$PWD" --bundle-id "YOUR_PROFILE_BUNDLE_ID"
+
+Use --iphone-only to retain the previous single-family behavior. Then build with --target ipa-debug and your genuine signing files or --keychain-alias.
+
+After the IPA is built, check UIDeviceFamily using:
+
+    unzip -p ".arena-ios-aot/ArenaGuard-iOS-AOT.ipa" "Payload/*.app/Info.plist" | plutil -p -
+
+(Alternatively extract IPA with ditto and inspect the specific Info.plist.)
+
+### Diagnose why macOS rejects an otherwise valid iOS development IPA
+
+Apple's Xcode 12.2 release notes describe exporting development/ad-hoc iOS builds with a provisioning profile that includes your registered Apple Silicon Mac. The direct iOS-on-Mac Xcode testing path is supported, but we have NOT yet established that the free Personal Team profile produced for an iPhone includes your Mac. A good code signature alone does not prove device provisioning.
+
+Check without displaying any device identifiers publicly:
+
+    export PROFILE="$HOME/Library/MobileDevice/Provisioning Profiles/YOUR_PROFILE.mobileprovision"
+    security cms -D -i "$PROFILE" | python3 -c '
+    import plistlib, subprocess, re, sys
+    p = plistlib.load(sys.stdin.buffer)
+    text = subprocess.check_output(["system_profiler", "SPHardwareDataType"], text=True)
+    m = re.search(r"Provisioning UDID:\s*(\S+)", text)
+    mac_id = m.group(1) if m else None
+    authorized = p.get("ProvisionedDevices") or []
+    print("Mac provisioning UDID available:", bool(mac_id))
+    print("Mac authorized by profile:", bool(mac_id and mac_id in authorized))
+    print("Number of authorized devices:", len(authorized))
+    print("Profile platform:", p.get("Platform"))
+    print("Profile expiration:", p.get("ExpirationDate"))
+    '
+
+If Mac authorized is False, the existing development profile is not sufficient to establish installation authorization. You need a profile containing the **Mac's Provisioning UDID**, generated with an appropriate Xcode signing/testing/export flow or registered with Apple when your team permits it. Do not substitute the Hardware UUID or upload the Provisioning UDID publicly. Free Personal Teams have additional restrictions, so a working Xcode route is not guaranteed.
+
+References:
+- https://developer.apple.com/documentation/xcode-release-notes/xcode-12_2-release-notes
+- https://developer.apple.com/documentation/apple-silicon/running-your-ios-apps-in-macos
+- https://developer.apple.com/documentation/xcode/locating-device-identifiers
+- https://developer.apple.com/help/account/devices/register-a-single-device
+
 ## 4. Install via PlayCover
 
 Open PlayCover on your Apple Silicon Mac. Drag the locally generated IPA onto its main window or choose Add app. An IPA compiled using AIR should not contain App Store FairPlay encryption, but PlayCover does not guarantee it can run every AIR-generated IPA.
