@@ -179,18 +179,32 @@ def build(args: argparse.Namespace, descriptor: Path, staged_app: Path, workspac
     adt = air_home / "bin" / "adt"
     if not adt.is_file():
         fail(f"ADT not found: {adt}. Set AIR_HOME to your installed AIR SDK")
-    if not args.p12 or not args.provisioning_profile:
-        fail("--build requires --p12 and --provisioning-profile from your own Apple signing setup")
-    p12 = Path(args.p12).expanduser().resolve()
+    if not args.provisioning_profile:
+        fail("--build requires --provisioning-profile (even when using Keychain signing)")
+    if bool(args.p12) == bool(args.keychain_alias):
+        fail("Choose exactly one signing source: --p12 FILE or --keychain-alias NAME")
     profile = Path(args.provisioning_profile).expanduser().resolve()
-    if not p12.is_file() or not profile.is_file():
-        fail("Signing .p12 or .mobileprovision file does not exist")
+    if not profile.is_file():
+        fail(f"iOS provisioning profile does not exist: {profile}")
+    if args.p12:
+        p12 = Path(args.p12).expanduser().resolve()
+        if not p12.is_file():
+            fail(f"Signing .p12 does not exist: {p12}")
+        signing_options = ["-storetype", "pkcs12", "-keystore", str(p12)]
+    else:
+        # KeychainStore uses the existing Apple-issued identity and private key
+        # in this Mac's login Keychain. No PKCS12 export is needed.
+        signing_options = ["-storetype", "KeychainStore", "-providerName", "Apple",
+                           "-alias", args.keychain_alias]
+    if args.target == "ipa-ad-hoc" and args.keychain_alias:
+        print("WARNING: ipa-ad-hoc normally needs an Apple Distribution identity;")
+        print("         use --target ipa-debug with an Apple Development identity.")
     ipa = (Path(args.output).expanduser().resolve() if args.output
            else workspace / "ArenaGuard-iOS-AOT.ipa")
 
     command = [str(adt), "-package", "-target", args.target,
-               "-storetype", "pkcs12", "-keystore", str(p12),
-               "-provisioning-profile", str(profile), str(ipa), str(descriptor)]
+               *signing_options, "-provisioning-profile", str(profile),
+               str(ipa), str(descriptor)]
     if args.platformsdk:
         command += ["-platformsdk", str(Path(args.platformsdk).expanduser().resolve())]
     command += ["-C", str(staged_app), "."]
@@ -199,7 +213,10 @@ def build(args: argparse.Namespace, descriptor: Path, staged_app: Path, workspac
     if ipa.exists():
         ipa.unlink()
     print("Packaging with HARMAN ADT using AOT target:", args.target)
-    print("Certificate password is prompted by ADT; never enter it in the shell command.")
+    if args.p12:
+        print("Certificate password is prompted by ADT; never enter it in the shell command.")
+    else:
+        print("Using existing macOS Keychain identity; macOS may prompt for key access.")
     print("Source and signing files stay on your Mac. Do not upload the IPA publicly.")
     try:
         subprocess.run(command, check=True, cwd=workspace)
@@ -247,6 +264,8 @@ def main() -> None:
                         help="Run ADT AOT compilation and signing after staging")
     parser.add_argument("--target", choices=("ipa-ad-hoc", "ipa-debug"), default="ipa-ad-hoc")
     parser.add_argument("--p12", help="Apple-issued signing certificate exported as PKCS#12")
+    parser.add_argument("--keychain-alias",
+                        help="Existing Apple Development/Distribution identity name in macOS Keychain")
     parser.add_argument("--provisioning-profile", help="matching Apple .mobileprovision file")
     parser.add_argument("--extdir", help="optional folder containing real iOS-compatible .ane files")
     parser.add_argument("--platformsdk", help="optional external iPhoneOS SDK path")
@@ -269,7 +288,8 @@ def main() -> None:
         print()
         print("Preparation finished. No IPA compiled or signed.")
         print("Next: obtain an Apple signing identity and matching provisioning profile,")
-        print("then rerun this script with --build --p12 FILE --provisioning-profile FILE.")
+        print("then rerun with --build --provisioning-profile FILE and either")
+        print("--p12 FILE or --keychain-alias 'Apple Development: ...'.")
         print("See ios-aot/README.md for steps and PlayCover instructions.")
 
 
