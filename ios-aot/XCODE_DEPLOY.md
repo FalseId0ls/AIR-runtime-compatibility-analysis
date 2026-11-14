@@ -100,6 +100,31 @@ This may prompt for permissions. The resulting file can be large and may reveal 
 
 The existing AIR SWF still has its Android-derived startup/account configuration and the APK lacks original iOS native extensions. We may need an ActionScript patch later, but first establish whether the SWF was loaded at all.
 
+## AOT AIR splash stays visible: test the legacy UIKit lifecycle
+
+The official App Store-installed ArenaGuard launches on the same Mac with no UIApplicationSceneManifest. Our AIR iOS AOT IPA has a scene configuration with CTAIRSceneDelegate and UISceneStoryboardFile=Main. When paused in LLDB the AOT app's main thread was idle in the UIKit/AppKit run loop, while its AIR background threads were waiting. This does not prove the scene manifest caused the stalled launch, but it is a useful controlled experiment.
+
+The Xcode build-phase script now has an optional flag AIR_LEGACY_LIFECYCLE=1. This removes UIApplicationSceneManifest **only from the Xcode-built experimental app**; it does not modify or re-sign the source IPA or the official ArenaGuard app. It leaves UILaunchStoryboardName (the splash image) untouched.
+
+Download the latest script from GitHub; leave the rest of the Xcode target configured as before. Change the Xcode TARGETS > ArenaGuardAOTTest > Build Phases > Run Script contents to:
+
+    AIR_LEGACY_LIFECYCLE=1 /bin/bash "$HOME/Downloads/ArenaGuard_AIR_recovery/xcode_embed_air_ipa.sh"
+
+Clean Build Folder, then Run with My Mac (Designed for iPad).
+
+After the build, verify Xcode did not restore the scene manifest after the script ran:
+
+    APP="$HOME/Library/Developer/Xcode/DerivedData/ArenaGuardAOTTest-cvosjzaddgktdjgjpdgjnswhpagc/Build/Products/Debug-iphoneos/ArenaGuardAOTTest.app"
+    /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$APP/Info.plist"
+
+"Does Not Exist" is the expected outcome for this experiment; it is not a build error.
+
+Restore the original AIR scene configuration by changing the Xcode Run Script to:
+
+    AIR_LEGACY_LIFECYCLE=0 /bin/bash "$HOME/Downloads/ArenaGuard_AIR_recovery/xcode_embed_air_ipa.sh"
+
+Clean and Run once more. Do not remove the scene declaration from the original AIR application descriptor until we see actual improvement. The current AIR runtime might need its own CTAIRSceneDelegate, in which case legacy mode may still stay at the splash or may fail.
+
 ## Installation diagnostics
 
 After the original IPA installer fails, you can collect recent installation errors:
