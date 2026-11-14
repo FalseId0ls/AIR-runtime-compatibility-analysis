@@ -28,6 +28,22 @@ final class LauncherCoreTests: XCTestCase {
         XCTAssertEqual(plan.arguments.last, plan.bridgeFileURL.path)
     }
 
+    func testProfileSettingsOmitUUIDAndIgnoreLegacySavedUUID() throws {
+        let example = "00000000-0000-4000-8000-000000000001"
+        let profile = AccountProfile(name: "Private", accountUUID: example)
+        let data = try JSONEncoder().encode(profile)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(example))
+        let restored = try JSONDecoder().decode(AccountProfile.self, from: data)
+        XCTAssertEqual(restored.accountUUID, "")
+
+        // Older settings may contain an accountUUID; decoding ignores the value.
+        var legacy = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        legacy["accountUUID"] = example
+        let oldData = try JSONSerialization.data(withJSONObject: legacy)
+        let migrated = try JSONDecoder().decode(AccountProfile.self, from: oldData)
+        XCTAssertEqual(migrated.accountUUID, "")
+    }
+
     func testInvalidUUIDIsRejected() throws {
         let profile = AccountProfile(name: "Broken", accountUUID: "not-a-uuid")
         // Profile is informational until bridge is patched, but it must still be valid.
