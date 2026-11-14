@@ -48,6 +48,17 @@ This can still fail. Xcode may schedule the build phase before Info.plist proces
 
 This test may overwrite the *empty* Xcode app (same bundle identifier), but it does not modify the official ArenaGuard App Store app.
 
+## If Xcode reports rsync.samba Sandbox deny
+
+The injection script must write to DerivedData/Build/Products/Debug-iphoneos/ArenaGuardAOTTest.app. Xcode's User Script Sandboxing rejects these writes unless the target has declared its full inputs/outputs, which this experiment does not. In the COPY of the test project only:
+
+1. Choose TARGETS > ArenaGuardAOTTest > Build Settings > All.
+2. Find User Script Sandboxing (ENABLE_USER_SCRIPT_SANDBOXING).
+3. Set Debug to No.
+4. Product > Clean Build Folder, then Product > Run using My Mac (Designed for iPad).
+
+This affects Xcode's custom script restrictions only, not SIP or Gatekeeper. Restore the setting when finished. The updated script now exits early with a clear instruction if this build setting remains YES, avoiding many rsync errors. The rsync copy also no longer attempts to preserve source timestamps.
+
 ## If the build says CFBundleIdentifier Does Not Exist
 
 The first version of the build phase assumed Xcode's generated Info.plist already contained CFBundleIdentifier. With modern Xcode this can be false when a Run Script phase executes. The updated script uses PRODUCT_BUNDLE_IDENTIFIER and EXECUTABLE_NAME build settings instead, and creates/merges an incomplete Info.plist.
