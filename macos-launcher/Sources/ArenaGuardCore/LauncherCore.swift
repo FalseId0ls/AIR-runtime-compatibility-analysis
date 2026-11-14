@@ -16,6 +16,26 @@ public struct AccountProfile: Codable, Identifiable, Equatable {
         self.swfPath = swfPath
         self.platformHint = platformHint
     }
+
+    // UUIDs are transient: they are intentionally omitted from saved profiles.
+    private enum CodingKeys: String, CodingKey { case id, name, swfPath, platformHint }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        swfPath = try values.decode(String.self, forKey: .swfPath)
+        platformHint = try values.decode(String.self, forKey: .platformHint)
+        accountUUID = ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(swfPath, forKey: .swfPath)
+        try values.encode(platformHint, forKey: .platformHint)
+    }
 }
 
 public struct LauncherSettings: Codable {
