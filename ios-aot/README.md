@@ -1,0 +1,98 @@
+# ArenaGuard iOS AOT and PlayCover experiment
+
+This project is an **experimental local packaging path**, not a working IPA or proven performance boost. It builds from your local ArenaGuard AIR recovery directory without modifying its existing macOS build.
+
+## Confirmed APK limitations
+
+- The recovery has an application-ios.xml descriptor.
+- iOS code expects sprites/ios/, absent from the Android APK. The builder duplicates sprites/android/ in its own staging copy.
+- IosMobileAssetsConfigs maps some ATF textures to PNG; some rooms in the APK have ATF only. These rooms are likely to fail after packaging until we patch that mapping.
+- The Android APK contains Android-only native extension implementations, not matching iOS .ane archives. iOS extension functionality may fail to link or run.
+- A prior UUID-patched SWF may still embed a personal ID. Never publish generated SWF or IPA output.
+
+## 1. Download and prepare, no signing needed
+
+Run these commands on your Mac:
+
+    cd ~/Downloads/ArenaGuard_AIR_recovery
+    curl -fL https://raw.githubusercontent.com/FalseId0ls/arena-runtime-toolkit/arena-ios-aot/ios-aot/build_ipa.py -o build_ipa.py
+    python3 build_ipa.py --project "$PWD"
+
+This creates a copy in the local .arena-ios-aot/stage/app directory plus a generated application-ios-aot.xml. It will report the SWF hash and copied asset count. It does NOT generate an IPA yet.
+
+You can choose another SWF to test, without modifying the original:
+
+    python3 build_ipa.py --project "$PWD" --swf "$PWD/arena-mobile-room-fix.swf"
+
+The original game might still select the Android platform based on existing ActionScript configuration. Copying assets alone does not change the login controller.
+
+## 2. What is required for compiling a native IPA
+
+You need:
+- HARMAN AIR SDK 51.5.1, installed at ~/sdks/air/AIRSDK_51.5.1
+- Apple-issued certificate exported as PKCS#12 (.p12)
+- Corresponding Apple provisioning profile (.mobileprovision)
+- Bundle identifier matching the profile
+- Optional: real iOS-compatible .ane archives for any extension dependencies
+
+For the ipa-ad-hoc AOT target, use an Apple Distribution certificate and appropriate Ad Hoc provisioning profile. Alternatively, try ipa-debug with an Apple Development certificate and matching development provisioning profile; ipa-debug also runs AOT, though it is not a final benchmark build.
+
+Do NOT use an arbitrary self-signed development certificate for a real iOS IPA. A general local AIR test certificate is not sufficient. Keep credentials outside the public repository. The builder lets ADT prompt for the private keystore password rather than placing it in shell history.
+
+## 3. Package the AOT IPA
+
+    export AIR_HOME="$HOME/sdks/air/AIRSDK_51.5.1"
+    cd ~/Downloads/ArenaGuard_AIR_recovery
+
+    python3 build_ipa.py --project "$PWD" --build \
+      --bundle-id com.YOURTEAM.arena.aottest \
+      --p12 "$HOME/private/AppleDistribution.p12" \
+      --provisioning-profile "$HOME/private/ArenaGuardAdHoc.mobileprovision"
+
+Replace the example bundle ID, certificate and profile paths with your own. For a first development-signed AOT package:
+
+    python3 build_ipa.py --project "$PWD" --build --target ipa-debug \
+      --bundle-id com.YOURTEAM.arena.aottest \
+      --p12 "$HOME/private/AppleDevelopment.p12" \
+      --provisioning-profile "$HOME/private/ArenaGuardDevelopment.mobileprovision"
+
+If you have legitimate iOS ANEs, add:
+
+    --extdir "/path/to/genuine-ios-anes"
+
+The script reads extension IDs from the .ane packages and rejects unsupported platform declarations. Android APK extension directories are not enough.
+
+After successful packaging the output is at:
+
+    .arena-ios-aot/ArenaGuard-iOS-AOT.ipa
+
+You can verify the IPA structure:
+
+    python3 build_ipa.py --inspect .arena-ios-aot/ArenaGuard-iOS-AOT.ipa
+
+## 4. Install via PlayCover
+
+Open PlayCover on your Apple Silicon Mac. Drag the locally generated IPA onto its main window or choose Add app. An IPA compiled using AIR should not contain App Store FairPlay encryption, but PlayCover does not guarantee it can run every AIR-generated IPA.
+
+PlayCover installation instructions: https://docs.playcover.io/getting_started/download_ipa
+
+## 5. Measure battle speed
+
+Only after the game launches, logs in legitimately, and enters a battle: compare frame times, worst stutters and average FPS against the currently working desktop AIR build under the same battle conditions. We should not change the SwiftUI launcher to start the PlayCover version before this works.
+
+## Known failure modes
+
+- Signing file missing: requires your own Apple signing setup.
+- Unresolved AOT symbols or missing native extension: Android APK lacks iOS libraries.
+- Missing room PNG: the iOS asset type conversion needs a SWF patch.
+- iCloud login fails: a PlayCover-installed app does not inherit the original iOS game's private iCloud/Keychain data.
+- PlayCover fails to launch: AIR and PlayCover compatibility has not been established.
+- Battle FPS unchanged: the battle may be limited by rendering or physics instead of JIT versus AOT.
+
+References:
+- https://airsdk.dev/docs/building/air-developer-tool/commands/package
+- https://airsdk.dev/docs/building/using-native-extensions
+- https://airsdk.dev/docs/building/air-developer-tool/option-sets/code-signing-options
+- https://docs.playcover.io/getting_started/download_ipa
+
+No game assets, executable IPA, personal ID or certificate is stored in this branch.
