@@ -1,0 +1,27 @@
+name: iOS AOT builder offline tests
+
+on:
+  push:
+    branches:
+      - arena-ios-aot
+    paths:
+      - ios-aot/**
+      - .github/workflows/test-ios-aot.yml
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify builder syntax
+        run: python3 -m py_compile ios-aot/build_ipa.py
+      - name: Test staging and IPA inspection without game binaries
+        run: python3 -m unittest discover -s ios-aot/tests -v
+      - name: Verify command-line help
+        run: python3 ios-aot/build_ipa.py --help
