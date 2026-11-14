@@ -48,6 +48,18 @@ This can still fail. Xcode may schedule the build phase before Info.plist proces
 
 This test may overwrite the *empty* Xcode app (same bundle identifier), but it does not modify the official ArenaGuard App Store app.
 
+## If the build says CFBundleIdentifier Does Not Exist
+
+The first version of the build phase assumed Xcode's generated Info.plist already contained CFBundleIdentifier. With modern Xcode this can be false when a Run Script phase executes. The updated script uses PRODUCT_BUNDLE_IDENTIFIER and EXECUTABLE_NAME build settings instead, and creates/merges an incomplete Info.plist.
+
+Re-download the script using curl and keep the Xcode Run Script phase pointing at the same file:
+
+    cd ~/Downloads/ArenaGuard_AIR_recovery
+    curl -fL https://raw.githubusercontent.com/FalseId0ls/arena-runtime-toolkit/arena-ios-aot/ios-aot/xcode_embed_air_ipa.sh -o xcode_embed_air_ipa.sh
+    bash -n xcode_embed_air_ipa.sh
+
+Then choose Product > Clean Build Folder and Product > Run again with My Mac (Designed for iPad) selected. Expect diagnostic lines beginning with "note: ArenaGuard AOT/Xcode". If the app is still the empty test application, inspect the final built product: Xcode may have linked over our injected native AIR executable. Don't assume that a successful Xcode build proves that the AIR payload survived the build.
+
 ## Installation diagnostics
 
 After the original IPA installer fails, you can collect recent installation errors:
