@@ -77,7 +77,7 @@ def describe_ane_extensions(extdir: Path) -> list[str]:
 
 
 def prepare(project: Path, workspace: Path, swf: Path, bundle_id: str,
-            extdir: Path | None) -> tuple[Path, Path]:
+            extdir: Path | None, iphone_only: bool = False) -> tuple[Path, Path]:
     source_app = project / "app"
     descriptor_source = project / "application-ios.xml"
     if not source_app.is_dir() or not (source_app / "wormix-mobile.swf").is_file():
@@ -137,6 +137,27 @@ def prepare(project: Path, workspace: Path, swf: Path, bundle_id: str,
         if node.tag.rsplit("}", 1)[-1] in ("android", "macOS", "windows"):
             root.remove(node)
 
+    # Match the App Store version's iPhone + iPad support by default. In AIR,
+    # this goes in the iPhone/InfoAdditions XML plist fragment. This does NOT
+    # override Apple's macOS provisioning / installation restrictions.
+    iphone = root.find(Q("iPhone"))
+    if iphone is None:
+        iphone = ET.SubElement(root, Q("iPhone"))
+    info = iphone.find(Q("InfoAdditions"))
+    if info is None:
+        info = ET.SubElement(iphone, Q("InfoAdditions"))
+    original_fragment = (info.text or "").strip()
+    try:
+        additions = plistlib.loads(
+            ('<?xml version="1.0" encoding="UTF-8"?>'
+             '<plist version="1.0"><dict>' + original_fragment
+             + '</dict></plist>').encode("utf-8"))
+    except (ValueError, TypeError, ET.ParseError) as error:
+        fail(f"Cannot safely preserve existing iOS InfoAdditions: {error}")
+    additions["UIDeviceFamily"] = ["1"] if iphone_only else ["1", "2"]
+    plist_xml = plistlib.dumps(additions, fmt=plistlib.FMT_XML).decode("utf-8")
+    info.text = plist_xml.split("<dict>", 1)[1].split("</dict>", 1)[0]
+
     # An Android APK is missing the iOS-native libraries for its extensions.
     # Do not advertise unsupported extensionIDs to ADT; genuine iOS ANEs may
     # be supplied separately through --extdir.
@@ -158,6 +179,7 @@ def prepare(project: Path, workspace: Path, swf: Path, bundle_id: str,
 
     print(f"Descriptor: {descriptor}")
     print(f"App ID: {bundle_id}")
+    print(f"iOS device families: {'iPhone only' if iphone_only else 'iPhone + iPad'}")
     print(f"SWF in stage: {sha256(destination / 'wormix-mobile.swf')}")
     print(f"iOS assets: {sum(1 for p in ios_assets.rglob('*') if p.is_file())} files")
     print()
@@ -263,6 +285,8 @@ def main() -> None:
     parser.add_argument("--build", action="store_true",
                         help="Run ADT AOT compilation and signing after staging")
     parser.add_argument("--target", choices=("ipa-ad-hoc", "ipa-debug"), default="ipa-ad-hoc")
+    parser.add_argument("--iphone-only", action="store_true",
+                        help="Disable iPad support (default is iPhone + iPad, like official ArenaGuard)")
     parser.add_argument("--p12", help="Apple-issued signing certificate exported as PKCS#12")
     parser.add_argument("--keychain-alias",
                         help="Existing Apple Development/Distribution identity name in macOS Keychain")
@@ -281,7 +305,8 @@ def main() -> None:
     swf = (Path(args.swf).expanduser().resolve() if args.swf
            else project / "app" / "wormix-mobile.swf")
     extdir = Path(args.extdir).expanduser().resolve() if args.extdir else None
-    descriptor, staged_app = prepare(project, workspace, swf, args.bundle_id, extdir)
+    descriptor, staged_app = prepare(project, workspace, swf, args.bundle_id, extdir,
+                                   args.iphone_only)
     if args.build:
         build(args, descriptor, staged_app, workspace)
     else:
