@@ -1,0 +1,12 @@
+# Private Apple signing files, generated app bundles and local data
+*.p12
+*.pfx
+*.mobileprovision
+*.ipa
+*.keystore
+*.key
+.DS_Store
+__pycache__/
+.arena-ios-aot/
+stage/
+dist/
