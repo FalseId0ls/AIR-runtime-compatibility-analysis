@@ -150,6 +150,27 @@ References:
 - https://developer.apple.com/documentation/xcode/locating-device-identifiers
 - https://developer.apple.com/help/account/devices/register-a-single-device
 
+## After successfully running an empty Xcode iOS project on My Mac
+
+Download the local profile diagnostic:
+
+    cd ~/Downloads/ArenaGuard_AIR_recovery
+    curl -fL https://raw.githubusercontent.com/FalseId0ls/arena-runtime-toolkit/arena-ios-aot/ios-aot/check_mac_profile.py -o check_mac_profile.py
+    python3 check_mac_profile.py --bundle-id com.bohdank.arenaaottest
+
+It searches Xcode's managed profile locations and derived app bundles, then prints only whether your Mac is included. It does not display the Mac's Provisioning UDID.
+
+If a matching unexpired profile reports Mac authorized: YES, copy that profile path into the existing AOT build command:
+
+    export AIR_HOME="$HOME/sdks/air/AIRSDK_51.5.1"
+    IDENTITY="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1)"
+    python3 build_ipa.py --project "$PWD" --build --target ipa-debug \
+      --bundle-id com.bohdank.arenaaottest \
+      --keychain-alias "$IDENTITY" \
+      --provisioning-profile "/ACTUAL/PROFILE/PATH/mobileprovision"
+
+After ADT completes, extract and check the new IPA for UIDeviceFamily=[1,2] and a valid signature. Apple-documented native iOS-on-Mac installation still depends on authorization; a matching profile does not guarantee AIR runtime compatibility.
+
 ## 4. Install via PlayCover
 
 Open PlayCover on your Apple Silicon Mac. Drag the locally generated IPA onto its main window or choose Add app. An IPA compiled using AIR should not contain App Store FairPlay encryption, but PlayCover does not guarantee it can run every AIR-generated IPA.
