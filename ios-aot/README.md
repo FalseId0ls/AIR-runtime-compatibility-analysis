@@ -39,6 +39,37 @@ For the ipa-ad-hoc AOT target, use an Apple Distribution certificate and appropr
 
 Do NOT use an arbitrary self-signed development certificate for a real iOS IPA. A general local AIR test certificate is not sufficient. Keep credentials outside the public repository. The builder lets ADT prompt for the private keystore password rather than placing it in shell history.
 
+## Free Apple Personal Team: use existing Keychain identity
+
+If the command security find-identity -v -p codesigning shows an Apple Development identity, you can try signing an AOT ipa-debug build **directly from Keychain**, without exporting a .p12.
+
+First check for an existing **iOS development provisioning profile**:
+
+    find "$HOME/Library/MobileDevice/Provisioning Profiles" \
+      "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
+      -name '*.mobileprovision' -type f 2>/dev/null
+
+If the list is empty, open Xcode, sign in under Settings -> Accounts, create a small iOS App project, select your Personal Team under Signing & Capabilities, choose an actual iPhone/iPad as a deployment target, and let Xcode sign/run the sample app. Xcode should generate a temporary development profile. Do not use a profile created for an unrelated App ID; the AIR --bundle-id must match the provisioning profile.
+
+To inspect a candidate profile locally (do not upload it):
+
+    security cms -D -i "/path/to/Xcode.mobileprovision" | plutil -p - | grep -E "Name|ExpirationDate|application-identifier|TeamIdentifier"
+
+Find your actual Keychain identity name:
+
+    security find-identity -v -p codesigning
+
+Then run the AOT development build, replacing the profile path and bundle ID (the alias must match the name between quotes in the identity listing):
+
+    export AIR_HOME="$HOME/sdks/air/AIRSDK_51.5.1"
+    cd ~/Downloads/ArenaGuard_AIR_recovery
+    python3 build_ipa.py --project "$PWD" --build --target ipa-debug \
+      --bundle-id "com.yourteam.arena.aottest" \
+      --keychain-alias "Apple Development: YOUR_ACCOUNT (YOUR_TEAM_ID)" \
+      --provisioning-profile "/path/to/Xcode.mobileprovision"
+
+Free Personal Team profiles expire quickly, may be tied to registered devices, and have capabilities restrictions. Their use for PlayCover and with AIR's ADT is **unverified**; receiving a valid identity from the security command alone does not mean that a suitable profile is available.
+
 ## 3. Package the AOT IPA
 
     export AIR_HOME="$HOME/sdks/air/AIRSDK_51.5.1"
