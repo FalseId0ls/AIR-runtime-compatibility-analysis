@@ -6,6 +6,12 @@ set -euo pipefail
 error() { echo "error: ArenaGuard AOT/Xcode: $*" >&2; exit 1; }
 note() { echo "note: ArenaGuard AOT/Xcode: $*"; }
 
+# This experimental phase deliberately writes into the Xcode app product.
+# Fail with one actionable message instead of dozens of rsync sandbox denies.
+if test "${ENABLE_USER_SCRIPT_SANDBOXING:-NO}" = "YES"; then
+  error "Xcode User Script Sandboxing is YES. On this experimental app target, set Build Settings > User Script Sandboxing (ENABLE_USER_SCRIPT_SANDBOXING) to NO for Debug, then Clean Build Folder and Run."
+fi
+
 test "$PLATFORM_NAME" = "iphoneos" ||
   error "Expected iOS-on-Mac destination, not Mac Catalyst or an iOS simulator"
 IPA="$HOME/Downloads/Wormix_AIR_recovery/.arena-ios-aot/ArenaGuard-iOS-AOT.ipa"
@@ -57,7 +63,8 @@ xcrun vtool -show-build "$SRC/$AIR_EXEC" | grep -q 'platform IOS' ||
   error "AIR executable is not iOS-targeted"
 
 note "Injecting existing native AOT executable and AIR assets."
-/usr/bin/rsync -a \
+# Preserve directory structure and symbolic links, but not original timestamps.
+/usr/bin/rsync -rl \
   --exclude '/Info.plist' \
   --exclude '/_CodeSignature/' \
   --exclude '/embedded.mobileprovision' \
