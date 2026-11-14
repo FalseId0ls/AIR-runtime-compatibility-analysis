@@ -45,6 +45,34 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual((stage / "wormix-mobile.swf").read_bytes(),
                          (self.app / "wormix-mobile.swf").read_bytes())
 
+    def test_default_supports_ipad_and_iphone(self):
+        work = self.project / ".arena-ios-aot"
+        descriptor, _ = builder.prepare(
+            self.project, work, self.app / "wormix-mobile.swf",
+            "com.test.arena", None)
+        root = ET.parse(descriptor).getroot()
+        info = root.find(builder.Q("iPhone")).find(builder.Q("InfoAdditions"))
+        wrapped = ('<plist version="1.0"><dict>' + info.text + '</dict></plist>')
+        self.assertEqual(plistlib.loads(wrapped.encode())["UIDeviceFamily"],
+                         ["1", "2"])
+
+    def test_iphone_only_flag_and_existing_info_additions(self):
+        source = self.project / "application-ios.xml"
+        tree = ET.parse(source)
+        iphone = ET.SubElement(tree.getroot(), builder.Q("iPhone"))
+        additions = ET.SubElement(iphone, builder.Q("InfoAdditions"))
+        additions.text = '<key>UIRequiresFullScreen</key><true/>'
+        tree.write(source, encoding="utf-8", xml_declaration=True)
+        descriptor, _ = builder.prepare(
+            self.project, self.project / ".arena-ios-aot",
+            self.app / "wormix-mobile.swf", "com.test.arena", None, True)
+        root = ET.parse(descriptor).getroot()
+        text = root.find(builder.Q("iPhone")).find(builder.Q("InfoAdditions")).text
+        decoded = plistlib.loads(
+            ('<plist version="1.0"><dict>' + text + '</dict></plist>').encode())
+        self.assertEqual(decoded["UIDeviceFamily"], ["1"])
+        self.assertTrue(decoded["UIRequiresFullScreen"])
+
     def test_alternate_swf_used_only_in_stage(self):
         custom = self.project / "custom.swf"
         custom.write_bytes(b"FWS" + b"\1" * 20)
