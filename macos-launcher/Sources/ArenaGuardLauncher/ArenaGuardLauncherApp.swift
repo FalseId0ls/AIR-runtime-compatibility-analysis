@@ -30,9 +30,10 @@ final class LauncherModel: ObservableObject {
         let fallback = AccountProfile()
         projectPath = recovered?.projectPath ?? "~/Downloads/Wormix_AIR_recovery"
         sdkPath = recovered?.sdkPath ?? "~/sdks/air/AIRSDK_51.5.1"
-        profiles = recovered?.profiles.isEmpty == false ? recovered!.profiles : [fallback]
+        let restoredProfiles = recovered?.profiles.isEmpty == false ? recovered!.profiles : [fallback]
+        profiles = restoredProfiles
         let recoveredSelected = recovered?.selectedProfileID
-        selectedProfileID = profiles.contains(where: { $0.id == recoveredSelected }) ? recoveredSelected! : profiles[0].id
+        selectedProfileID = restoredProfiles.first(where: { $0.id == recoveredSelected })?.id ?? restoredProfiles[0].id
     }
 
     var selectedProfile: AccountProfile? { profiles.first(where: { $0.id == selectedProfileID }) }
@@ -218,8 +219,8 @@ struct LauncherView: View {
 
             GroupBox("Install locations") {
                 VStack(spacing: 10) {
-                    pathRow("ArenaGuard project", path: $model.projectPath, action: model.pickProject)
-                    pathRow("Adobe AIR SDK", path: $model.sdkPath, action: model.pickSDK)
+                    pathRow("ArenaGuard project", path: $model.projectPath, action: { model.pickProject() })
+                    pathRow("Adobe AIR SDK", path: $model.sdkPath, action: { model.pickSDK() })
                 }
                 .padding(.top, 4)
             }
@@ -233,9 +234,9 @@ struct LauncherView: View {
                             }
                         }
                         .frame(maxWidth: .infinity)
-                        Button(action: model.addProfile) { Image(systemName: "plus") }
+                        Button(action: { model.addProfile() }) { Image(systemName: "plus") }
                             .help("Add a local profile")
-                        Button(action: model.removeProfile) { Image(systemName: "minus") }
+                        Button(action: { model.removeProfile() }) { Image(systemName: "minus") }
                             .disabled(model.profiles.count <= 1)
                             .help("Delete the selected profile")
                     }
@@ -245,7 +246,7 @@ struct LauncherView: View {
                     LabeledContent("Account UUID") {
                         TextField("Optional UUID for your own account", text: profileField(\.accountUUID))
                     }
-                    pathRow("SWF build", path: profileField(\.swfPath), action: model.pickSWF)
+                    pathRow("SWF build", path: profileField(\.swfPath), action: { model.pickSWF() })
                     Text("Leave SWF build blank to use app/wormix-mobile.swf from the project. Each profile can use a different existing SWF. The UUID is saved locally but the current game SWF does not read it dynamically yet.")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
