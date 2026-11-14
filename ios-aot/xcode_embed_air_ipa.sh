@@ -6,6 +6,16 @@ set -euo pipefail
 error() { echo "error: ArenaGuard AOT/Xcode: $*" >&2; exit 1; }
 note() { echo "note: ArenaGuard AOT/Xcode: $*"; }
 
+# Controlled startup experiment: 0 = AIR's normal iOS scene lifecycle;
+# 1 = legacy UIApplicationDelegate lifecycle (matches official ArenaGuard).
+# This flag changes ONLY the generated Xcode app's Info.plist.
+AIR_LEGACY_LIFECYCLE="${AIR_LEGACY_LIFECYCLE:-0}"
+case "$AIR_LEGACY_LIFECYCLE" in
+  0|1) ;;
+  *) error "AIR_LEGACY_LIFECYCLE must be 0 or 1" ;;
+esac
+note "Legacy iOS application lifecycle test: $AIR_LEGACY_LIFECYCLE"
+
 # This experimental phase deliberately writes into the Xcode app product.
 # Fail with one actionable message instead of dozens of rsync sandbox denies.
 if test "${ENABLE_USER_SCRIPT_SANDBOXING:-NO}" = "YES"; then
@@ -79,6 +89,7 @@ note "Injecting existing native AOT executable and AIR assets."
 # Preserve Xcode's bundle ID and selected executable name from build settings.
 SOURCE_INFO="$SRC/Info.plist" DEST_INFO="$DEST/Info.plist" \
 EXPECTED_BUNDLE_ID="$XCODE_ID" EXPECTED_EXECUTABLE="$XCODE_EXEC" \
+AIR_LEGACY_LIFECYCLE="$AIR_LEGACY_LIFECYCLE" \
 /usr/bin/python3 - <<'PY'
 import os
 import plistlib
@@ -104,6 +115,14 @@ for key, value in source.items():
 for key in ("UIApplicationSceneManifest", "UIMainStoryboardFile", "NSMainNibFile"):
     if key not in source:
         target.pop(key, None)
+if os.environ["AIR_LEGACY_LIFECYCLE"] == "1":
+    # Official App Store ArenaGuard on macOS uses the pre-scene UIKit lifecycle.
+    # Removing the manifest is a controlled experiment; current AIR could
+    # require CTAIRSceneDelegate, so this might NOT fix splash-only startup.
+    target.pop("UIApplicationSceneManifest", None)
+    print("note: AIR legacy lifecycle enabled: UIApplicationSceneManifest removed")
+else:
+    print("note: AIR scene lifecycle unchanged: CTAIRSceneDelegate retained")
 target["CFBundleIdentifier"] = os.environ["EXPECTED_BUNDLE_ID"]
 target["CFBundleExecutable"] = os.environ["EXPECTED_EXECUTABLE"]
 target.setdefault("CFBundleName", "ArenaGuardAOTTest")
