@@ -71,6 +71,35 @@ Re-download the script using curl and keep the Xcode Run Script phase pointing a
 
 Then choose Product > Clean Build Folder and Product > Run again with My Mac (Designed for iPad) selected. Expect diagnostic lines beginning with "note: ArenaGuard AOT/Xcode". If the app is still the empty test application, inspect the final built product: Xcode may have linked over our injected native AIR executable. Don't assume that a successful Xcode build proves that the AIR payload survived the build.
 
+## If the AIR splash logo appears but ArenaGuard never opens
+
+This is progress: Xcode is now executing the native AIR application instead of the original empty SwiftUI app. The HARMAN free-tier iOS splash is a launch storyboard, not the gameplay UI. A persistent splash may indicate that AIR has not created its first view/Stage3D context, that the SWF failed early, or that Xcode overwrote a required resource. Do not assume it is the SWF without logs.
+
+First compare the Xcode-signed bundle with the actual IPA:
+
+    cd ~/Downloads/ArenaGuard_AIR_recovery
+    curl -fL https://raw.githubusercontent.com/FalseId0ls/arena-runtime-toolkit/arena-ios-aot/ios-aot/verify_xcode_air.py -o verify_xcode_air.py
+    python3 verify_xcode_air.py
+
+The comparison searches both DerivedData/Build/Products/Debug-iphoneos/ArenaGuardAOTTest.app and its optional .XCInstall/.../Wrapper/ArenaGuardAOTTest.app, comparing critical resources with the already-built IPA. It does not print UUIDs or private SWF contents.
+
+To capture native startup logs, keep the app open, then in Terminal:
+
+    log show --last 5m --info --style compact \
+      --predicate 'process == "ArenaGuardAOTTest" OR process == "ArenaGuardAOT" OR eventMessage CONTAINS[c] "com.bohdank.arenaaottest"' \
+      2>/dev/null | tail -n 100
+
+Review and redact any IDs or tokens before sharing. In Xcode you can also use View > Debug Area > Activate Console (Shift-Command-C) to see runtime diagnostics.
+
+If no error appears and the app is still frozen, sample the process to see what its main thread is doing:
+
+    PID="$(pgrep -n -x ArenaGuardAOTTest)"
+    test -n "$PID" && sample "$PID" 5 -file "$HOME/Desktop/ArenaGuardAOT-sample.txt"
+
+This may prompt for permissions. The resulting file can be large and may reveal personal paths; inspect before sharing.
+
+The existing AIR SWF still has its Android-derived startup/account configuration and the APK lacks original iOS native extensions. We may need an ActionScript patch later, but first establish whether the SWF was loaded at all.
+
 ## Installation diagnostics
 
 After the original IPA installer fails, you can collect recent installation errors:
