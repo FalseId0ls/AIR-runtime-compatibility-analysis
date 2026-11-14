@@ -1,0 +1,62 @@
+# Try ArenaGuard AIR AOT via Xcode's native iOS-on-Mac deployment
+
+The AIR AOT IPA is validly signed, but macOS says "Try again later". Apple Developer Forums document this specific error for free provisioning profiles installed from unsupported sources. Xcode's own Run deployment has already worked for the empty iOS project on this Mac.
+
+This is an EXPERIMENTAL local test, not a verified fix. A Run Script phase copies the native AIR executable and its resources into a copy of the already-working iOS Xcode project output before Xcode signs and deploys it. The original IPA remains unchanged. No PlayCover, SIP changes, Apple App Store signature reuse, or ActionScript recompilation is involved.
+
+## Before starting
+
+1. Back up your working empty ArenaGuardAOTTest Xcode project, then open a separate copy.
+2. Keep its iOS app target bundle ID set to com.bohdank.arenaaottest, using the existing Personal Team and Automatically manage signing.
+3. Keep its run destination as My Mac (Designed for iPad).
+4. Verify the input IPA exists at the local path:
+
+    ~/Downloads/ArenaGuard_AIR_recovery/.arena-ios-aot/ArenaGuard-iOS-AOT.ipa
+
+5. Download the shell script locally and check syntax:
+
+    curl -fL https://raw.githubusercontent.com/FalseId0ls/arena-runtime-toolkit/arena-ios-aot/ios-aot/xcode_embed_air_ipa.sh -o "$HOME/Downloads/ArenaGuard_AIR_recovery/xcode_embed_air_ipa.sh"
+    bash -n "$HOME/Downloads/ArenaGuard_AIR_recovery/xcode_embed_air_ipa.sh"
+
+## Configure Xcode
+
+1. Select the ArenaGuardAOTTest app target.
+2. Open Build Phases. Click + and choose New Run Script Phase.
+3. Drag the new Run Script phase to the bottom of Build Phases.
+4. Set its Shell to /bin/bash and paste this into its script field:
+
+    /bin/bash "$HOME/Downloads/ArenaGuard_AIR_recovery/xcode_embed_air_ipa.sh"
+
+5. In Input Files, add:
+
+    $(HOME)/Downloads/ArenaGuard_AIR_recovery/.arena-ios-aot/ArenaGuard-iOS-AOT.ipa
+
+6. Make sure Run script only when installing is OFF. You want it to execute for Product > Run. If Xcode reports a sandbox denial, add the script path to Input Files too. Alternatively, set Build Settings > User Script Sandboxing to NO only on this separate experiment target. Do not change macOS system security settings.
+7. Use Product > Clean Build Folder, then Product > Run with My Mac (Designed for iPad) selected.
+
+## How the script works
+
+- Verifies the Xcode app bundle exists and both bundle IDs match.
+- Extracts Payload/ArenaGuardAOT.app from the IPA.
+- Verifies the AOT binary targets iOS and contains arm64.
+- Copies the AIR app resources into Xcode's app output.
+- Replaces the Xcode test executable with AIR's precompiled native executable, retaining the Xcode executable file name.
+- Keeps Xcode's bundle ID, signing and generated Info.plist while copying AIR-specific UIKit settings.
+- Leaves Xcode to re-sign and install the final app as part of its normal development process.
+
+This can still fail. Xcode may schedule the build phase before Info.plist processing, refuse the edited output, or AIR may crash on startup due to absent iOS native extensions or assets. Please inspect Xcode's detailed build/run failure if so.
+
+This test may overwrite the *empty* Xcode app (same bundle identifier), but it does not modify the official ArenaGuard App Store app.
+
+## Installation diagnostics
+
+After the original IPA installer fails, you can collect recent installation errors:
+
+    log show --last 5m --info --style compact --predicate 'eventMessage CONTAINS[c] "com.bohdank.arenaaottest" OR eventMessage CONTAINS[c] "free provisioning" OR eventMessage CONTAINS[c] "not allowed to be installed" OR process == "appinstalld" OR process == "installd"' 2>/dev/null | tail -n 100
+
+Review the output and redact private IDs before sharing.
+
+Sources:
+- https://developer.apple.com/documentation/xcode/running-custom-scripts-during-a-build
+- https://developer.apple.com/documentation/apple-silicon/running-your-ios-apps-in-macos
+- https://developer.apple.com/forums/topics/code-signing-topic/certificates-identifiers-and-profiles
