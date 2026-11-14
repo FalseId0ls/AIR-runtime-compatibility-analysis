@@ -24,8 +24,11 @@ fi
 
 test "$PLATFORM_NAME" = "iphoneos" ||
   error "Expected iOS-on-Mac destination, not Mac Catalyst or an iOS simulator"
-IPA="$HOME/Downloads/Wormix_AIR_recovery/.arena-ios-aot/ArenaGuard-iOS-AOT.ipa"
+# Select a different AIR runtime's IPA without touching the current working build.
+# The source IPA must already be signed/provisioned for the same bundle ID.
+IPA="${AIR_IPA_PATH:-$HOME/Downloads/Wormix_AIR_recovery/.arena-ios-aot/ArenaGuard-iOS-AOT.ipa}"
 test -f "$IPA" || error "IPA not found: $IPA"
+note "Source IPA: $IPA"
 DEST="$TARGET_BUILD_DIR/$WRAPPER_NAME"
 test -d "$DEST" || error "Xcode app missing: $DEST"
 
