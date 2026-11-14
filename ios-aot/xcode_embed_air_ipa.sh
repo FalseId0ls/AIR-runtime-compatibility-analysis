@@ -12,7 +12,25 @@ IPA="$HOME/Downloads/Wormix_AIR_recovery/.arena-ios-aot/ArenaGuard-iOS-AOT.ipa"
 test -f "$IPA" || error "IPA not found: $IPA"
 DEST="$TARGET_BUILD_DIR/$WRAPPER_NAME"
 test -d "$DEST" || error "Xcode app missing: $DEST"
-test -f "$DEST/Info.plist" || error "Xcode Info.plist not generated. Add this as the last Run Script phase."
+
+# The modern Xcode build graph can run target scripts before the generated
+# Info.plist is populated. The build settings are authoritative at this stage.
+XCODE_ID="${PRODUCT_BUNDLE_IDENTIFIER:-}"
+XCODE_EXEC="${EXECUTABLE_NAME:-}"
+test -n "$XCODE_ID" ||
+  error "Xcode PRODUCT_BUNDLE_IDENTIFIER is missing in the Run Script environment"
+test -n "$XCODE_EXEC" ||
+  error "Xcode EXECUTABLE_NAME is missing in the Run Script environment"
+case "$XCODE_EXEC" in
+  */*|.*|"") error "Unexpected Xcode executable name: $XCODE_EXEC" ;;
+esac
+note "Xcode bundle ID from build settings: $XCODE_ID"
+note "Xcode executable from build settings: $XCODE_EXEC"
+if test -f "$DEST/Info.plist"; then
+  note "Xcode Info.plist exists; it may still be incomplete"
+else
+  note "Xcode Info.plist does not exist yet; preparing AIR-derived metadata"
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -26,13 +44,13 @@ for path in "$TMP"/Payload/*.app; do
 done
 test -n "$SRC" || error "No Payload/*.app in IPA"
 
-IPA_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SRC/Info.plist")
-XCODE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$DEST/Info.plist")
+IPA_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SRC/Info.plist") ||
+  error "IPA's Info.plist is missing CFBundleIdentifier"
 test "$IPA_ID" = "$XCODE_ID" ||
-  error "Bundle IDs do not match. IPA: $IPA_ID; Xcode: $XCODE_ID"
+  error "Bundle IDs do not match. IPA: $IPA_ID; Xcode build setting: $XCODE_ID"
 
-AIR_EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SRC/Info.plist")
-XCODE_EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$DEST/Info.plist")
+AIR_EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$SRC/Info.plist") ||
+  error "IPA's Info.plist is missing CFBundleExecutable"
 test -f "$SRC/$AIR_EXEC" || error "AIR Mach-O not found"
 file "$SRC/$AIR_EXEC" | grep -q arm64 || error "AIR executable must contain arm64"
 xcrun vtool -show-build "$SRC/$AIR_EXEC" | grep -q 'platform IOS' ||
@@ -49,24 +67,47 @@ note "Injecting existing native AOT executable and AIR assets."
 /bin/cp -f "$SRC/$AIR_EXEC" "$DEST/$XCODE_EXEC"
 /bin/chmod 755 "$DEST/$XCODE_EXEC"
 
-# Retain Xcode identity, profile, executable name and generated platform info.
-# Replace UIKit setup keys with the original AIR app settings.
-SOURCE_INFO="$SRC/Info.plist" DEST_INFO="$DEST/Info.plist" /usr/bin/python3 - <<'PY'
-import os, plistlib
-with open(os.environ["SOURCE_INFO"], "rb") as f:
-    source = plistlib.load(f)
-with open(os.environ["DEST_INFO"], "rb") as f:
-    target = plistlib.load(f)
-for k in ("UIApplicationSceneManifest", "UIMainStoryboardFile", "NSMainNibFile"):
-    if k not in source:
-        target.pop(k, None)
-for k, v in source.items():
-    if k.startswith(("UI", "NS")) or k in (
-        "LSRequiresIPhoneOS", "CFBundleURLTypes", "ITSAppUsesNonExemptEncryption"
+# This stage may precede Xcode's ProcessInfoPlistFile operation.
+# Prepare correct IPA UIKit properties without assuming a complete generated plist.
+# Preserve Xcode's bundle ID and selected executable name from build settings.
+SOURCE_INFO="$SRC/Info.plist" DEST_INFO="$DEST/Info.plist" \
+EXPECTED_BUNDLE_ID="$XCODE_ID" EXPECTED_EXECUTABLE="$XCODE_EXEC" \
+/usr/bin/python3 - <<'PY'
+import os
+import plistlib
+
+source_path = os.environ["SOURCE_INFO"]
+dest_path = os.environ["DEST_INFO"]
+with open(source_path, "rb") as stream:
+    source = plistlib.load(stream)
+if os.path.isfile(dest_path):
+    with open(dest_path, "rb") as stream:
+        target = plistlib.load(stream)
+else:
+    target = {}
+
+# In case the Xcode generated plist is not yet complete, take safe defaults
+# from AIR's own Info.plist, then restore Xcode's identity and executable name.
+for key, value in source.items():
+    if key.startswith(("UI", "NS")) or key in (
+        "CFBundlePackageType", "CFBundleSupportedPlatforms", "LSRequiresIPhoneOS",
+        "CFBundleURLTypes", "ITSAppUsesNonExemptEncryption", "MinimumOSVersion",
     ):
-        target[k] = v
-with open(os.environ["DEST_INFO"], "wb") as f:
-    plistlib.dump(target, f)
+        target[key] = value
+for key in ("UIApplicationSceneManifest", "UIMainStoryboardFile", "NSMainNibFile"):
+    if key not in source:
+        target.pop(key, None)
+target["CFBundleIdentifier"] = os.environ["EXPECTED_BUNDLE_ID"]
+target["CFBundleExecutable"] = os.environ["EXPECTED_EXECUTABLE"]
+target.setdefault("CFBundleName", "ArenaGuardAOTTest")
+target.setdefault("CFBundlePackageType", "APPL")
+with open(dest_path, "wb") as stream:
+    plistlib.dump(target, stream)
+print("note: AIR UIKit metadata prepared; Xcode bundle ID retained")
 PY
+
 note "Native AIR executable copied into Xcode product: $XCODE_EXEC"
-note "Xcode should now sign the modified app and attempt native iOS-on-Mac launch."
+note "The build graph may subsequently overwrite this executable/Info.plist."
+note "If Run launches the empty SwiftUI test app instead of ArenaGuard, inspect"
+note "the final built product to identify whether Xcode linked over the AOT binary."
+note "Xcode should sign the final product; installation remains experimental."
