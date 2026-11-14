@@ -23,5 +23,7 @@ jobs:
         run: python3 -m py_compile ios-aot/build_ipa.py
       - name: Test staging and IPA inspection without game binaries
         run: python3 -m unittest discover -s ios-aot/tests -v
+      - name: Validate experimental Xcode build phase shell syntax
+        run: bash -n ios-aot/xcode_embed_air_ipa.sh
       - name: Verify command-line help
         run: python3 ios-aot/build_ipa.py --help
