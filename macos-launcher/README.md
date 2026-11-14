@@ -25,10 +25,10 @@ The build script uses Swift Package Manager, then wraps the executable into a lo
 
 ## Profiles and bridge behavior
 
-- You can make multiple local profiles (profile name, optional account UUID, platform hint and SWF build path).
+- You can make multiple local profiles (name, platform hint and SWF path). Account UUIDs are **not saved in profiles**.
 - Selecting a profile changes **which existing SWF** is launched. This is useful for testing new patched SWF versions without overwriting files.
-- The `Account UUID` field is **only saved as local profile metadata** right now. Merely entering a UUID does not log you into that account.
-- Every launch generates a private JSON file containing the selected local profile and passes its path to the SWF using AIR's `InvokeEvent.arguments` as `--arena-config <path>`.
+- `Account UUID (this launch)` is **not saved** in settings.json. It is cleared after every successful launch and after restarting the launcher. Merely entering a UUID does not log you into that account.
+- Every launch generates a temporary private JSON file containing the entered session UUID and passes its path to the SWF using AIR's `InvokeEvent.arguments` as `--arena-config <path>`. It exists on disk while the game runs and is removed after a normal game exit. A force-quit or launcher crash may leave it behind; check the `Runs/` directory if necessary.
 - Your existing ArenaGuard SWF does **not** parse that argument. A later authorized ActionScript bridge would be required to use values from the configuration. It should retain the game's normal authentication and account-ownership checks.
 - The platform hint similarly does not alter the current game's server-side identity.
 
@@ -56,11 +56,11 @@ The original `app/arena-mobile.swf` is not overwritten. AIR output is shown in-a
 
 `~/Library/Application Support/ArenaGuardLauncher/Logs/`
 
-Local launcher preferences are saved at:
+Non-sensitive local launcher preferences are saved at (the new launcher scrubs old saved UUIDs on startup):
 
 `~/Library/Application Support/ArenaGuardLauncher/settings.json`
 
-All settings and generated files remain on your Mac. No secrets or logs are posted to GitHub by the app. Older temporary run directories may be deleted manually when ArenaGuard is closed.
+All settings and generated files remain on your Mac. No secrets or logs are posted to GitHub by the app. Temporary runs are removed after the game exits normally. Old run directories, historical debug logs, and older personalized SWFs may still contain an account UUID; this change does not erase those copies. The launcher does not claim iCloud provenance or bypass the original authentication flow.
 
 ## Notes / limitations
 
