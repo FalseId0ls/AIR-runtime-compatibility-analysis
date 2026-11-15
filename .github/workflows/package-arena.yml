@@ -1,4 +1,4 @@
-name: Verify and package patched ArenaGuard SWF
+name: Verify and publish ArenaGuard v3 SWF ZIP
 
 on:
   push:
@@ -6,12 +6,13 @@ on:
       - arena-mobile-login-pvp
     paths:
       - tools/package_arena.py
+      - tools/fix_verifyerror_1021.py
       - .github/workflows/package-arena.yml
-      - input/arena-mobile-login-and-pvp-patched.swf
+      - arena-mobile-login-and-pvp-patched.swf
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -19,29 +20,56 @@ jobs:
     steps:
       - name: Check out branch
         uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
-      - name: Test packaging and SWF integrity checks
+      - name: Run package tool self-test
         run: python3 tools/package_arena.py --self-test
 
-      - name: Package patched SWF when present
-        id: package
-        shell: bash
+      - name: Rebuild corrected v3 SWF from committed v2
         run: |
-          INPUT=input/arena-mobile-login-and-pvp-patched.swf
-          if [ ! -f "$INPUT" ]; then
-            echo "No patched SWF is checked in at $INPUT." >> "$GITHUB_STEP_SUMMARY"
-            echo "Packaging skipped; the Python tool self-test still ran." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          python3 tools/package_arena.py "$INPUT" --outdir dist
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "Created the ZIP with BUILD_VERIFICATION.json and both SWF variants." >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/fix_verifyerror_1021.py \
+            arena-mobile-login-and-pvp-patched.swf \
+            input/arena-mobile-login-and-pvp-patched.swf
 
-      - name: Upload ZIP as a CI artifact
-        if: steps.package.outputs.ready == 'true'
+      - name: Package and verify the dual-format SWFs
+        run: |
+          python3 tools/package_arena.py \
+            input/arena-mobile-login-and-pvp-patched.swf \
+            --outdir dist
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          archive = "dist/arena-mobile-ci-build.zip"
+          with zipfile.ZipFile(archive) as f:
+              assert f.testzip() is None
+              assert set(f.namelist()) == {
+                  "BUILD_VERIFICATION.json",
+                  "arena-mobile-patched-cws.swf",
+                  "arena-mobile-patched.swf",
+              }
+              verification = json.loads(f.read("BUILD_VERIFICATION.json"))
+              assert verification["status"] == "pass"
+              for name, meta in verification["outputs"].items():
+                  assert hashlib.sha256(f.read(name)).hexdigest() == meta["sha256"]
+          print("PASS: ZIP integrity, contents, and SWF hashes")
+          PY
+
+      - name: Upload v3 ZIP as CI artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arena-mobile-ci-build
+          name: arena-mobile-ci-build-v3
           path: dist/arena-mobile-ci-build.zip
           if-no-files-found: error
           retention-days: 7
+
+      - name: Commit corrected v3 ZIP to this branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/arena-mobile-ci-build.zip
+          if git diff --cached --quiet; then
+            echo "Already up to date."
+          else
+            git commit -m "Publish verified ArenaGuard v3 SWF ZIP [skip ci]"
+            git push origin HEAD:arena-mobile-login-pvp
+          fi
