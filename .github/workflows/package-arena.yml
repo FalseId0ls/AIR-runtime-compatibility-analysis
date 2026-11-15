@@ -1,0 +1,47 @@
+name: Verify and package patched ArenaGuard SWF
+
+on:
+  push:
+    branches:
+      - arena-mobile-login-pvp
+    paths:
+      - tools/package_arena.py
+      - .github/workflows/package-arena.yml
+      - input/arena-mobile-login-and-pvp-patched.swf
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+
+      - name: Test packaging and SWF integrity checks
+        run: python3 tools/package_arena.py --self-test
+
+      - name: Package patched SWF when present
+        id: package
+        shell: bash
+        run: |
+          INPUT=input/arena-mobile-login-and-pvp-patched.swf
+          if [ ! -f "$INPUT" ]; then
+            echo "No patched SWF is checked in at $INPUT." >> "$GITHUB_STEP_SUMMARY"
+            echo "Packaging skipped; the Python tool self-test still ran." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 tools/package_arena.py "$INPUT" --outdir dist
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "Created the ZIP with BUILD_VERIFICATION.json and both SWF variants." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ZIP as a CI artifact
+        if: steps.package.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-mobile-ci-build
+          path: dist/arena-mobile-ci-build.zip
+          if-no-files-found: error
+          retention-days: 7
