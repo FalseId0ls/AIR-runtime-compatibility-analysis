@@ -1,4 +1,4 @@
-name: Verify and publish ArenaGuard v3 SWF ZIP
+name: Verify and publish ArenaGuard iOS-endpoint v4 ZIP
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
     paths:
       - tools/package_arena.py
       - tools/fix_verifyerror_1021.py
+      - tools/set_ios_websocket_path.py
       - .github/workflows/package-arena.yml
       - arena-mobile-login-and-pvp-patched.swf
   workflow_dispatch:
@@ -23,16 +24,22 @@ jobs:
         with:
           persist-credentials: true
 
-      - name: Run package tool self-test
+      - name: Test package tool
         run: python3 tools/package_arena.py --self-test
 
       - name: Rebuild corrected v3 SWF from committed v2
         run: |
           python3 tools/fix_verifyerror_1021.py \
             arena-mobile-login-and-pvp-patched.swf \
+            tmp/arena-mobile-login-pvp-fixed-v3.swf
+
+      - name: Change only WebSocket path to wormix_ios_2.80.1
+        run: |
+          python3 tools/set_ios_websocket_path.py \
+            tmp/arena-mobile-login-pvp-fixed-v3.swf \
             input/arena-mobile-login-and-pvp-patched.swf
 
-      - name: Package and verify the dual-format SWFs
+      - name: Package and verify both SWF variants
         run: |
           python3 tools/package_arena.py \
             input/arena-mobile-login-and-pvp-patched.swf \
@@ -49,20 +56,21 @@ jobs:
               }
               verification = json.loads(f.read("BUILD_VERIFICATION.json"))
               assert verification["status"] == "pass"
+              assert verification["source"]["sha256"] == "46856d473193e71c4bcfda939a9dc1f3498fb4e6022c2dc6713149555af25709"
               for name, meta in verification["outputs"].items():
                   assert hashlib.sha256(f.read(name)).hexdigest() == meta["sha256"]
-          print("PASS: ZIP integrity, contents, and SWF hashes")
+          print("PASS: iOS path v4 ZIP and hashes")
           PY
 
-      - name: Upload v3 ZIP as CI artifact
+      - name: Upload v4 ZIP as CI artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arena-mobile-ci-build-v3
+          name: arena-mobile-ios-ci-build-v4
           path: dist/arena-mobile-ci-build.zip
           if-no-files-found: error
           retention-days: 7
 
-      - name: Commit corrected v3 ZIP to this branch
+      - name: Commit v4 ZIP to this branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -70,6 +78,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "Already up to date."
           else
-            git commit -m "Publish verified ArenaGuard v3 SWF ZIP [skip ci]"
+            git commit -m "Publish verified ArenaGuard iOS WebSocket v4 ZIP [skip ci]"
             git push origin HEAD:arena-mobile-login-pvp
           fi
