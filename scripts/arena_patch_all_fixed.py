@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply ArenaGuard Smooth Girder + A/D + instant-fire 0 + arsenal O from an ORIGINAL SWF.
+"""Apply ArenaGuard Smooth Girder + A/D + 0 fire + O opponent and Q self arsenal.
 
 Single-file, Python 3 standard-library only. No intermediate SWFs or patcher
 scripts required. The private-namespace resolution is class-scoped to avoid
@@ -3159,6 +3159,329 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
                     'output_bytes': len(result),
                     'runtime_tested': False}
 
+# --- Self-arsenal Q overlay: shared native icon grid; native Q on own turn ---
+# Invoked after the existing v8 opponent overlay is installed.
+def _build_dual_arsenal_abc(e):
+    b=e.Builder(); q=b.q
+    Q={
+      'Object':q('','Object'), 'Void':q('','void'), 'Boolean':q('','Boolean'), 'int':q('','int'),
+      'mod':q('wormixmod','OpponentArsenal'),
+      'capture':q('','capture'), 'onKeyDown':q('','onKeyDown'), 'onKeyUp':q('','onKeyUp'), 'hide':q('','hide'),
+      'profiles':q('','profiles'), 'overlay':q('','overlay'), 'shade':q('','shade'),
+      'pressed':q('','pressed'), 'qHeld':q('','qHeld'), 'viewKey':q('','viewKey'),
+      'keyCode':q('','keyCode'), 'userProfile':q('','userProfile'),
+      'getId':q('','getId'),'Application':q('','Application'),
+      'length':q('','length'), 'getBattleBackpack':q('','getBattleBackpack'),
+      'BackpackHelper':q('ru.pragmatix.wormix.model.user','_-H1i'),
+      'getBackpackDataXY':q('','getBackpackDataXY'),
+      'BagBase':q('ru.pragmatix.wormix.gui.battle.bag','_-JH'),
+      'rows':q('','_-9q'), 'cols':q('','_-bw'), 'factory':q('','_-212'),
+      'ListCollection':q('feathers.data','ListCollection'),
+      'BagCell':q('ru.pragmatix.wormix.model.battle','BagMenuCellInfo'),
+      'fillCell':q('','_-HR'), 'addItem':q('','addItem'),
+      'screenNavigator':q('','screenNavigator'), 'activeScreenID':q('','activeScreenID'),
+      'activeScreen':q('','activeScreen'),
+      'screenConst':q('ru.pragmatix.wormix.gui.screen','_-FR'),
+      'BATTLE_SCENE':q('','BATTLE_SCENE'),
+      'addChild':q('','addChild'), 'removeFromParent':q('','removeFromParent'),
+      'touchable':q('','touchable'),
+      'Quad':q('starling.display','Quad'), 'stageWidth':q('','stageWidth'),
+      'stageHeight':q('','stageHeight'), 'INSTANCE':q('','INSTANCE'),
+      'alpha':q('','alpha'),
+      'Singletons':q('ru.pragmatix.wormix.controller','Singletons'),
+      'services':q('','_-t'), 'gameMaster':q('','gameMaster'),
+      'localTurn':q('ru.pragmatix.wormix.game:IGameMaster','localTurn'),
+    }
+    arridx=b.runtime();dim=b.uint(0x0b1020);opacity=b.dbl(0.70)
+    def gl(a,n): e.get(a,n)
+    def sl(a,n): e.put(a,n)
+    def propmod(a,name):a.op(0x60,Q['mod']);a.op(0x66,Q[name])
+    def setmod(a,name):a.op(0x60,Q['mod'])
+    # capture(Vector.<UserProfile>) discards outdated overlay on profile changes.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
+    a.op(0x60,Q['mod']);gl(a,1);a.op(0x61,Q['profiles']);a.op(0x47)
+    capture=a.out()
+    # hide(), clears both overlay and backing shade; never disposes shared textures.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    setmod(a,'pressed');a.op(0x27);a.op(0x61,Q['pressed'])
+    setmod(a,'viewKey');a.op(0x24,0);a.op(0x61,Q['viewKey'])
+    propmod(a,'overlay');a.br(0x12,'no_view')
+    propmod(a,'overlay');a.op(0x26);a.op(0x4f,Q['removeFromParent'],1)
+    setmod(a,'overlay');a.op(0x20);a.op(0x61,Q['overlay'])
+    a.mark('no_view')
+    propmod(a,'shade');a.br(0x12,'no_shade')
+    propmod(a,'shade');a.op(0x26);a.op(0x4f,Q['removeFromParent'],1)
+    setmod(a,'shade');a.op(0x20);a.op(0x61,Q['shade'])
+    a.mark('no_shade');a.op(0x47)
+    hide=a.out()
+    # onKeyUp: Boolean; true means swallow native Q key-up after a read-only Q press.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    gl(a,1);a.op(0x66,Q['keyCode']);a.op(0x24,79);a.br(0x14,'check_q')
+    setmod(a,'pressed');a.op(0x27);a.op(0x61,Q['pressed'])
+    a.br(0x10,'false')
+    a.mark('check_q')
+    gl(a,1);a.op(0x66,Q['keyCode']);a.op(0x24,81);a.br(0x14,'false')
+    propmod(a,'qHeld');sl(a,2)
+    setmod(a,'qHeld');a.op(0x27);a.op(0x61,Q['qHeld'])
+    setmod(a,'pressed');a.op(0x27);a.op(0x61,Q['pressed'])
+    gl(a,2);a.op(0x48)
+    a.mark('false');a.op(0x27);a.op(0x48)
+    onup=a.out()
+    # onKeyDown: Boolean. O is always a visual-only opponent toggle (false),
+    # Q during opponent turn opens a visual-only LOCAL backpack (true = consumed).
+    # Q on own turn falls through to the ORIGINAL keyboard code (false), keeping
+    # the game's standard selectable weapon menu and authoritative selection.
+    # Locals 2=profiles,3=profileIndex,4=targetProfile,5=weaponCells,
+    # 6=ListCollection,7=BagMenuCellInfo,8=weaponIndex,9=BagMenuView,
+    # 10=localUserId,11=activeGameScreen,12=Quad,13=keyCode,
+    # 14=swallowNativeEvent,15=gameService.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    a.op(0x27);sl(a,14)
+    gl(a,1);a.op(0x66,Q['keyCode']);sl(a,13)
+    gl(a,13);a.op(0x24,79);a.br(0x13,'valid_key') # ifeq O
+    gl(a,13);a.op(0x24,81);a.br(0x14,'false') # ifne Q
+    a.mark('valid_key')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.br(0x12,'false')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreenID'])
+    a.op(0x60,Q['screenConst']);a.op(0x66,Q['BATTLE_SCENE']);a.br(0x14,'false')
+    gl(a,13);a.op(0x24,81);a.br(0x14,'handle')
+    # Validate game master; if missing do not interfere with native controls.
+    a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);sl(a,15)
+    gl(a,15);a.br(0x12,'false')
+    gl(a,15);a.op(0x66,Q['gameMaster']);sl(a,15)
+    gl(a,15);a.br(0x12,'false')
+    gl(a,15);a.op(0x46,Q['localTurn'],0);a.br(0x11,'own_turn')
+    # Opponent's move: mark Q consumed, including OS key auto-repeat.
+    a.op(0x26);sl(a,14)
+    setmod(a,'qHeld');a.op(0x26);a.op(0x61,Q['qHeld'])
+    a.br(0x10,'handle')
+    a.mark('own_turn')
+    propmod(a,'overlay');a.br(0x12,'false')
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
+    a.br(0x10,'false')
+    a.mark('handle')
+    propmod(a,'pressed');a.br(0x11,'result')
+    setmod(a,'pressed');a.op(0x26);a.op(0x61,Q['pressed'])
+    propmod(a,'overlay');a.br(0x12,'open')
+    # Same key toggles off; other key switches which arsenal is shown.
+    propmod(a,'viewKey');gl(a,13);a.br(0x14,'switch_view')
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
+    setmod(a,'pressed');a.op(0x26);a.op(0x61,Q['pressed'])
+    a.br(0x10,'result')
+    a.mark('switch_view')
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
+    setmod(a,'pressed');a.op(0x26);a.op(0x61,Q['pressed'])
+    a.mark('open')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);a.br(0x12,'result')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);a.op(0x46,Q['getId'],0);sl(a,10)
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreen']);sl(a,11)
+    gl(a,11);a.br(0x12,'result')
+    gl(a,13);a.op(0x24,81);a.br(0x14,'opponent')
+    # For read-only Q, always show LOCAL user profile, not the opponent vector.
+    a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);sl(a,4)
+    a.br(0x10,'build_grid')
+    a.mark('opponent')
+    propmod(a,'profiles');a.br(0x12,'result')
+    propmod(a,'profiles');sl(a,2)
+    a.op(0x24,0);sl(a,3)
+    a.br(0x10,'pguard')
+    a.mark('ploop',back=True)
+    gl(a,2);gl(a,3);a.op(0x66,arridx);sl(a,4)
+    gl(a,4);a.br(0x12,'pnext')
+    gl(a,4);a.op(0x46,Q['getId'],0);gl(a,10);a.br(0x13,'pnext')
+    # Found opponent; no inventory data is transmitted or modified.
+    a.br(0x10,'build_grid')
+    a.mark('pnext');a.op(0xc2,3)
+    a.mark('pguard');gl(a,3);gl(a,2);a.op(0x66,Q['length']);a.br(0x15,'ploop')
+    a.br(0x10,'result')
+    a.mark('build_grid')
+    a.op(0x60,Q['BackpackHelper'])
+    gl(a,4);a.op(0x46,Q['getBattleBackpack'],0)
+    a.op(0x60,Q['BagBase']);a.op(0x66,Q['rows'])
+    a.op(0x60,Q['BagBase']);a.op(0x66,Q['cols'])
+    a.op(0x46,Q['getBackpackDataXY'],3);sl(a,5)
+    gl(a,5);a.br(0x12,'result')
+    a.op(0x5d,Q['ListCollection']);a.op(0x4a,Q['ListCollection'],0);sl(a,6)
+    a.op(0x24,0);sl(a,8)
+    a.br(0x10,'wguard')
+    a.mark('wloop',back=True)
+    a.op(0x5d,Q['BagCell']);a.op(0x4a,Q['BagCell'],0);sl(a,7)
+    gl(a,7);gl(a,5);gl(a,8);a.op(0x66,arridx);a.op(0x4f,Q['fillCell'],1)
+    gl(a,6);gl(a,7);a.op(0x4f,Q['addItem'],1)
+    a.op(0xc2,8)
+    a.mark('wguard');gl(a,8);gl(a,5);a.op(0x66,Q['length']);a.br(0x15,'wloop')
+    a.op(0x60,Q['BagBase']);gl(a,6);a.op(0x46,Q['factory'],1);sl(a,9)
+    gl(a,9);a.op(0x27);a.op(0x61,Q['touchable'])
+    a.op(0x5d,Q['Quad'])
+    a.op(0x60,Q['Application']);a.op(0x66,Q['INSTANCE']);a.op(0x66,Q['stageWidth'])
+    a.op(0x60,Q['Application']);a.op(0x66,Q['INSTANCE']);a.op(0x66,Q['stageHeight'])
+    a.op(0x2e,dim);a.op(0x4a,Q['Quad'],3);sl(a,12)
+    gl(a,12);a.op(0x2f,opacity);a.op(0x61,Q['alpha'])
+    gl(a,12);a.op(0x27);a.op(0x61,Q['touchable'])
+    gl(a,11);gl(a,12);a.op(0x4f,Q['addChild'],1)
+    gl(a,11);gl(a,9);a.op(0x4f,Q['addChild'],1)
+    setmod(a,'shade');gl(a,12);a.op(0x61,Q['shade'])
+    setmod(a,'overlay');gl(a,9);a.op(0x61,Q['overlay'])
+    setmod(a,'viewKey');gl(a,13);a.op(0x61,Q['viewKey'])
+    a.mark('result');gl(a,14);a.op(0x48)
+    a.mark('false');a.op(0x27);a.op(0x48)
+    ondown=a.out()
+    # Existing names and method IDs remain stable so existing game DoABC hooks
+    # need only change callpropvoid -> callproperty/iffalse/returnvoid.
+    methods=[(0,Q['Void'],[]),(0,Q['Void'],[]),(0,Q['Void'],[]),
+             (1,Q['Void'],[Q['Object']]),(1,Q['Boolean'],[Q['Object']]),
+             (1,Q['Boolean'],[Q['Object']]),(0,Q['Void'],[])]
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0xd0);a.op(0x49,0);a.op(0x47);iinit=a.out()
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0x47);cinit=a.out()
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    a.op(0x5d,Q['mod']);a.op(0x60,Q['Object']);a.op(0x30)
+    a.op(0x60,Q['Object']);a.op(0x58,0);a.op(0x1d);a.op(0x68,Q['mod']);a.op(0x47)
+    scriptinit=a.out()
+    codes=[(iinit,2,1,4,5),(cinit,1,1,3,4),(scriptinit,3,1,1,3),
+           (capture,3,2,3,4),(ondown,9,16,3,4),(onup,3,3,3,4),(hide,3,1,3,4)]
+    output=bytearray(b.constants())
+    output.extend(e.vu(len(methods)))
+    for argc,ret,args in methods:
+        output.extend(e.vu(argc)+e.vu(ret))
+        for arg in args:output.extend(e.vu(arg))
+        output.extend(e.vu(0));output.append(0)
+    output.extend(e.vu(0))
+    output.extend(e.vu(1));output.extend(e.vu(Q['mod'])+e.vu(Q['Object']))
+    output.append(0);output.extend(e.vu(0));output.extend(e.vu(0));output.extend(e.vu(0))
+    output.extend(e.vu(1))
+    output.extend(e.vu(10)) # six static slots and four methods
+    for name,typeq in [('profiles',Q['Object']),('overlay',Q['Object']),('shade',Q['Object']),
+                       ('pressed',Q['Boolean']),('qHeld',Q['Boolean']),('viewKey',Q['int'])]:
+        output.extend(e.vu(Q[name]));output.append(0)
+        output.extend(e.vu(0)+e.vu(typeq)+e.vu(0))
+    for i,name in enumerate(('capture','onKeyDown','onKeyUp','hide'),3):
+        output.extend(e.vu(Q[name]));output.append(1);output.extend(e.vu(0)+e.vu(i))
+    output.extend(e.vu(1));output.extend(e.vu(2));output.extend(e.vu(1))
+    output.extend(e.vu(Q['mod']));output.append(4);output.extend(e.vu(1)+e.vu(0))
+    output.extend(e.vu(len(codes)))
+    for i,(code,maxstack,localcount,idepth,mdepth) in enumerate(codes):
+        output.extend(e.vu(i)+e.vu(maxstack)+e.vu(localcount)+e.vu(idepth)+e.vu(mdepth)+e.vu(len(code))+code)
+        output.extend(e.vu(0)+e.vu(0))
+    out=bytes(output);parsed=e.ABC(out)
+    assert len(parsed.methods)==7 and len(parsed.instances)==1 and len(parsed.bodies)==7
+    assert parsed.mname(parsed.instances[0]['name'])==e.MOD_CLASS
+    assert parsed.methods[4]['return_type']==Q['Boolean'] and parsed.methods[5]['return_type']==Q['Boolean']
+    assert all(parsed.bodies[m]['code']==codes[m][0] for m in range(7))
+    return out,{'class':e.MOD_CLASS,'version':9,'keys':{'O':'read-only opponent','Q_opponent_turn':'read-only self','Q_own_turn':'native selectable'},'mod_methods':7}
+
+
+def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
+    """Upgrade native v8 O overlay to v9 O/Q, including existing launcher SWFs.
+
+    Require exact known v8 class bytecode or our own v9; only the two keyboard
+    methods and the single dedicated overlay DoABC may change.
+    """
+    if engine is None:
+        engine=_import_engine(_OPPONENT_SOURCE,'arena_opponent_arsenal_q')
+    raw,signature=engine.unpack_swf(swf)
+    tags=list(engine.swf_tag_records(raw))
+    old_overlay,_=engine.build_mod_abc()
+    new_overlay,new_details=_build_dual_arsenal_abc(engine)
+    game=[];overlays=[]
+    for kind,start,ds,end in tags:
+        if kind!=82:continue
+        prefix,abc=engine.doabc_parts(bytes(raw[ds:end]))
+        if prefix.endswith(engine.MOD_TAG_NAME):
+            overlays.append((start,end,prefix,abc))
+        elif engine.method_in_class(engine.ABC(abc),engine.KEY_CLASS,'keyDownHandler',False) is not None:
+            game.append((start,end,prefix,abc))
+    if len(game)!=1 or len(overlays)!=1:
+        raise ValueError('Expected one existing O arsenal overlay and one game keyboard ABC')
+    os,oe,oprefix,oldabc=overlays[0]
+    if oldabc == new_overlay:
+        version='already-v9'
+    elif oldabc == old_overlay:
+        version='v8-to-v9'
+    else:
+        raise ValueError('Unexpected installed O overlay variant; refusing unsafe Q upgrade')
+    gs,ge,gprefix,gabc=game[0]
+    a=engine.ABC(gabc)
+    qclasses=a.find_multiname('OpponentArsenal','wormixmod')
+    qdowns=a.find_multiname('onKeyDown','')
+    qups=a.find_multiname('onKeyUp','')
+    if len(qclasses)!=1 or not qdowns or not qups:
+        raise ValueError('Cannot identify existing arsenal keyboard hooks')
+    def mk_call(qmethod,returns_bool):
+        # Existing hook calls onKeyDown(event) or onKeyUp(event) by unqualified name.
+        x=bytes([0x60])+engine.vu(qclasses[0])+b'\xd1'
+        x+=bytes([0x46 if returns_bool else 0x4f])+engine.vu(qmethod)+b'\x01'
+        if returns_bool:
+            x+=b'\x12\x01\x00\x00\x47'  # iffalse -> original, else returnvoid
+        return x
+    replacement={};changed=[]
+    for name,qmethods in [('keyDownHandler',qdowns),('keyUpHandler',qups)]:
+        mid=engine.method_in_class(a,engine.KEY_CLASS,name,False)
+        body=a.bodies[mid]
+        if body['exceptions']:
+            raise ValueError('Keyboard hook method contains exception ranges')
+        matches=[]
+        for qmethod in qmethods:
+            oldcall=mk_call(qmethod,False);newcall=mk_call(qmethod,True)
+            if body['code'].startswith(oldcall):matches.append(('old',oldcall,newcall))
+            if body['code'].startswith(newcall):matches.append(('new',oldcall,newcall))
+        if len(matches)!=1:
+            raise ValueError('Unknown or ambiguous existing '+name+' arsenal hook')
+        state,oldcall,newcall=matches[0]
+        if state=='old':
+            updated=newcall+body['code'][len(oldcall):]
+            replacement[mid]=engine.encode_body(a,mid,updated)
+            changed.append(name)
+    if version=='already-v9' and changed:
+        raise ValueError('Detected partially upgraded Q arsenal hooks; refusing mixed version')
+    if version=='v8-to-v9' and not changed:
+        raise ValueError('Detected partially upgraded Q overlay; refusing mixed version')
+    mods=[]
+    if replacement:
+        output=bytearray(gabc)
+        for mid in sorted(replacement,key=lambda m:a.bodies[m]['start'],reverse=True):
+            body=a.bodies[mid];output[body['start']:body['end']]=replacement[mid]
+        updated=bytes(output);verified=engine.ABC(updated)
+        for mid,ob in a.bodies.items():
+            expected=engine.replacement_code_from_body(replacement[mid]) if mid in replacement else ob['code']
+            if verified.bodies[mid]['code']!=expected:
+                raise AssertionError('Game ABC method preservation failed: '+str(mid))
+        assert verified.instances==a.instances and verified.classes==a.classes and verified.scripts==a.scripts
+        mods.append((gs,ge,engine.swf_tag(82,gprefix+updated)))
+    if version=='v8-to-v9':
+        mods.append((os,oe,engine.swf_tag(82,oprefix+new_overlay)))
+    rewritten=bytearray(raw)
+    for start,end,payload in sorted(mods,reverse=True):
+        rewritten[start:end]=payload
+    rewritten[4:8]=__import__('struct').pack('<I',len(rewritten))
+    out_sig=signature.decode('ascii').lower() if compression=='keep' else compression
+    if out_sig=='cws':
+        out=b'CWS'+rewritten[3:8]+__import__('zlib').compress(rewritten[8:],9)
+    elif out_sig=='fws':out=bytes(rewritten)
+    else:raise ValueError('Unsupported SWF compression: '+str(out_sig))
+    final,_=engine.unpack_swf(out)
+    final_tags=list(engine.swf_tag_records(final))
+    if len(tags)!=len(final_tags):raise AssertionError('SWF tag count changed')
+    for (k,s,ds,end),(k2,s2,ds2,end2) in zip(tags,final_tags):
+        if k!=k2 or (k!=82 and bytes(raw[s:end])!=bytes(final[s2:end2])):
+            raise AssertionError('An unrelated SWF resource/tag changed')
+    mod_count=0
+    for k,s,ds,end in final_tags:
+        if k!=82:continue
+        prefix,abc=engine.doabc_parts(bytes(final[ds:end]))
+        if prefix.endswith(engine.MOD_TAG_NAME):
+            mod_count+=1
+            if abc!=new_overlay:raise AssertionError('Q overlay verification failed')
+    if mod_count!=1:raise AssertionError('Unexpected Q overlay count')
+    import hashlib
+    return out,{'status':'static-pass','version':'dual-O-Q-v9',
+                'upgrade':version,'changed_game_methods':changed,'overlay_mod_abc':new_details,
+                'Q':'self arsenal read-only on opponent turn, native selection on own turn',
+                'O':'opponent arsenal read-only',
+                'unrelated_swf_tags_preserved':True,'source_sha256':hashlib.sha256(swf).hexdigest(),
+                'output_sha256':hashlib.sha256(out).hexdigest(),'runtime_tested':False}
+
+
 def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compression='keep'):
     size, hashes = _inspect(source)
     profile = None
@@ -3203,6 +3526,10 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     opponent=_import_engine(_OPPONENT_SOURCE,'arena_opponent_arsenal')
     current,overlay_report=opponent.add_opponent_view_v8(current,'keep')
     print('PASS: O opponent arsenal and shared skin-texture safety fix')
+    # Stage 5: Q is read-only for the LOCAL arsenal on opponent turns. On our
+    # own turn Q falls through to the game's native selectable weapon menu.
+    current,q_report=patch_self_arsenal_q(current,'keep',engine=opponent)
+    print('PASS: Q self-arsenal preview off-turn; native Q selection on-turn')
     # Optional captured-login injection, entirely separate from input actions.
     if login_bin is not None:
         current,login_report=opponent.patch_swf(current,login_bin,'keep')
@@ -3242,10 +3569,11 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
         'source_sha256':_sha(source),'output_sha256':_sha(current),
         'output_bytes':len(current), 'smooth_speed_deg_s':103.5,
         'shift_speed_deg_s':18,'A_D_degrees':'30 or 22.5 per original girder property',
-        'O':'read-only opponent arsenal', '0':'instant charge and release',
+        'O':'read-only opponent arsenal', 'Q':'self arsenal read-only on opponent move / native selectable on own move',
+        '0':'instant charge and release',
         'login_bin_applied':login_bin is not None,
         'other_swf_tags_preserved':True,'runtime_tested':False,
-        'overlay':overlay_report, 'wardrobe':wardrobe_report}
+        'overlay':overlay_report, 'self_arsenal':q_report, 'wardrobe':wardrobe_report}
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3253,6 +3581,7 @@ def main(argv=None):
     p.add_argument('output',type=Path,help='New combined game SWF')
     p.add_argument('--compatible-variant',action='store_true',help='Allow unrelated changes when original control method fingerprints still match')
     p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
+    p.add_argument('--arsenal-q-only',action='store_true',help='Upgrade an already O-arsenal-patched SWF to Q self-arsenal mode without reapplying existing patches')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
     p.add_argument('--report',type=Path,help='Write JSON with hashes and patch outcomes, not credentials')
@@ -3261,10 +3590,23 @@ def main(argv=None):
     try:
         source=args.input.read_bytes()
         packet=args.login_bin.read_bytes() if args.login_bin else None
-        if args.wardrobe_only:
+        if args.wardrobe_only or args.arsenal_q_only:
             if packet is not None:
-                raise ValueError('--login-bin is not applicable with --wardrobe-only')
-            result,report=patch_wardrobe_scene_guards(source,compression=args.compression)
+                raise ValueError('--login-bin is not applicable with incremental --wardrobe-only / --arsenal-q-only')
+            result=source
+            report={'status':'static-pass'}
+            if args.wardrobe_only:
+                result,report=patch_wardrobe_scene_guards(result,compression='keep')
+            if args.arsenal_q_only:
+                result,qreport=patch_self_arsenal_q(result,compression='keep')
+                report={'status':'static-pass','arsenal_q':qreport,
+                        'wardrobe':report if args.wardrobe_only else None}
+            if args.compression != 'keep':
+                import zlib,struct
+                raw=result if result[:3]==b'FWS' else b'FWS'+result[3:8]+zlib.decompress(result[8:])
+                if args.compression=='cws':result=b'CWS'+raw[3:8]+zlib.compress(raw[8:],9)
+                else:result=raw
+            report['output_sha256']=_sha(result)
         else:
             result,report=patch_all(source,compatible_variant=args.compatible_variant,
                                     login_bin=packet,compression=args.compression)
