@@ -3488,7 +3488,8 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
 # Data comes from the existing game master & live unit roster. It does not
 # read/write multiplayer packets, change turn selection, or manipulate units.
 
-def _build_opponent_turn_order_abc(e):
+def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
+    """Create P overlay; legacy flag builds exact old bytes for safe upgrades."""
     b=e.Builder();q=b.q
     Q={key:q('',key) for key in ('Object','void','Boolean','int','String',
         'onKeyDown','onKeyUp','onFrame','hide','refresh','keyCode','panel','label',
@@ -3538,6 +3539,10 @@ def _build_opponent_turn_order_abc(e):
     # references while toggled off so the next move remains predictable.
     a=e.ASM();a.op(0xd0);a.op(0x30)
     setp(a,'shown',lambda:a.op(0x27))
+    # A freshly rebuilt TextField starts empty. Invalidate its previous
+    # contents so refresh() always paints text on the next P toggle.
+    if not legacy_cached_text:
+        setp(a,'lastText',lambda:a.op(0x20))
     prop(a,'panel');a.br(0x12,'done')
     prop(a,'panel');a.op(0x26);a.op(0x4f,Q['removeFromParent'],1)
     setp(a,'panel',lambda:a.op(0x20))
@@ -3775,6 +3780,9 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
     raw,sig=engine.unpack_swf(swf)
     tags=list(engine.swf_tag_records(raw))
     wanted,details=_build_opponent_turn_order_abc(engine)
+    # Build the exact previous P overlay for an explicit, fingerprinted
+    # upgrade. Never overwrite unrecognized third-party overlay code.
+    previous,_=_build_opponent_turn_order_abc(engine, legacy_cached_text=True)
     ptag=b'OpponentTurnOrderMod\0'
     extra=[];games=[];oldmod=[]
     for k,s,ds,end in tags:
@@ -3788,8 +3796,8 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
         raise ValueError('P patch requires exactly one game ABC and existing O/Q opponent arsenal overlay')
     if not extra and not oldmod[0][3]==_build_dual_arsenal_abc(engine)[0]:
         raise ValueError('P patch requires installed v9 Q/O overlay. Apply --arsenal-q-only first.')
-    if extra and extra[0][3]!=wanted:
-        raise ValueError('Existing P overlay differs from verified implementation; no overwrite')
+    if extra and extra[0][3] not in (wanted,previous):
+        raise ValueError('Existing P overlay differs from verified v1/v2 implementations; no overwrite')
     gs,ge,gprefix,gabc=games[0]
     a=engine.ABC(gabc)
     # Reuse the installed public method names, and append the one QName for
@@ -3886,6 +3894,9 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
         mods.append((gs,ge,engine.swf_tag(82,gprefix+bytes(patched))))
     if not extra:
         mods.append((gs,gs,engine.swf_tag(82,b'\x00\x00\x00\x00'+ptag+wanted)))
+    elif extra[0][3] == previous and previous != wanted:
+        ps,pe,prefix,_=extra[0]
+        mods.append((ps,pe,engine.swf_tag(82,prefix+wanted)))
     output=bytearray(raw)
     for s,end,data in sorted(mods,key=lambda x:(x[0],x[1]),reverse=True):
         output[s:end]=data
@@ -3907,7 +3918,8 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
             assert body==wanted;count+=1
     assert count==1
     return result,{'status':'static-pass','feature':'P opponent HP turn-order overlay',
-        'upgrade':state[0], 'modified_methods':list(('keyDownHandler','keyUpHandler') if replacements else ()),
+        'upgrade':('v1-to-v2-text-cache-reset' if extra and extra[0][3]==previous and previous!=wanted else state[0]),
+        'modified_methods':list(('keyDownHandler','keyUpHandler') if replacements else ()),
         'new_DoABC':not bool(extra), 'other_assets_preserved':True,
         'output_sha256':hashlib.sha256(result).hexdigest(),'runtime_tested':False,
         'prediction':'round-robin squad order inferred from live roster; resync on observed enemy turns'}
@@ -4017,7 +4029,7 @@ def main(argv=None):
     p.add_argument('--compatible-variant',action='store_true',help='Allow unrelated changes when original control method fingerprints still match')
     p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
     p.add_argument('--arsenal-q-only',action='store_true',help='Upgrade an already O-arsenal-patched SWF to Q self-arsenal mode without reapplying existing patches')
-    p.add_argument('--turn-order-p-only',action='store_true',help='Add a P opponent HP turn-order panel to an existing O/Q-patched SWF without modifying other features')
+    p.add_argument('--turn-order-p-only',action='store_true',help='Add or upgrade the P opponent HP turn-order panel, including the reopen-text fix, on an O/Q-patched SWF')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
     p.add_argument('--report',type=Path,help='Write JSON with hashes and patch outcomes, not credentials')
