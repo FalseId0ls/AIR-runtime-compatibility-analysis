@@ -1,30 +1,23 @@
 #!/usr/bin/env python3
-"""Patch ArenaGuard game SWFs: wardrobe null guard + girder/A-D/0/O controls.
+"""Apply ArenaGuard Smooth Girder + A/D + instant-fire 0 + arsenal O from an ORIGINAL SWF.
 
 Single-file, Python 3 standard-library only. No intermediate SWFs or patcher
-scripts required. The wardrobe #1009 fix prevents a hat's battle-only buff
-from registering/removing scene listeners while rendering wardrobe previews.
-The earlier girder patch resolves the correct private namespace for
-DesktopGirderCrosshair.rotationAngle (ReferenceError #1069).
-
-Two original game method layouts are supported for the full set of patches:
+scripts required. The private-namespace resolution is class-scoped to avoid
+ActionScript ReferenceError #1069 for DesktopGirderCrosshair.rotationAngle.
+Supports two verified stock source layouts:
   - recovered ArenaGuard mobile SWF (48,575 AVM2 method bodies)
   - desktop Arena Guard v3 base (48,631 AVM2 method bodies)
 
 Usage:
-  python3 arena_patch_all_fixed.py --compatible-variant original.swf combined.swf
-  python3 arena_patch_all_fixed.py --wardrobe-only launcher-patched.swf repaired.swf
-  python3 arena_patch_all_fixed.py --login-bin message_1.bin original.swf combined.swf
+  python3 arena_patch_all_from_original.py arena-mobile.swf combined.swf
+  python3 arena_patch_all_from_original.py --compatible-variant custom.swf combined.swf
+  python3 arena_patch_all_from_original.py --login-bin message_1.bin arena-mobile.swf combined.swf
 
-Use --compatible-variant for other SWF hashes that match the verified game
-method layout. The --wardrobe-only option works on an original or patched SWF
-when the known buff callbacks are present; it does not affect other features.
+The optional --login-bin embeds full captured authentication material. Output
+with this option is CREDENTIAL-BEARING; keep it private. Never publish it.
 
-The optional --login-bin embeds authentication material. Output with this
-option is CREDENTIAL-BEARING; keep it private. Never publish it.
-
-SWF/AVM2 integrity is validated statically. AIR and multiplayer gameplay are
-NOT runtime-tested here; verify both wardrobe previews and combat in the game.
+Static SWF/AVM2 validation is performed. AIR runtime and multiplayer behavior
+have NOT been tested for the 48,575-method recovered-original variant.
 """
 from __future__ import annotations
 import argparse
@@ -2924,23 +2917,26 @@ def _run_stage(engine_source: str, entrypoint: str, data: bytes, compatible=True
         return outfile.read_bytes()
 
 
-# -------- Wardrobe preview / missing battle-scene event guard --------
-# A wardrobe hint builds a temporary Unit and applies its hat buffs without a
-# battle scene. The weapon buff _-9G registers its onPlaced/onCleared callbacks
-# through priority::_-e1c, whose DispatcherEventPair._-X2() ultimately invokes
-# eventDispatcher.addEventListener(...). With Singletons._-t.scene == null this
-# throws ActionScript #1009. Guard ONLY these two buff callbacks: in an actual
-# battle, their original bytecode executes unchanged.
-_WARDROBE_BUFF = ('ru.pragmatix.wormix.objects.buffs.weapons', '_-9G')
+# -------- Wardrobe preview / missing battle-scene event guards --------
+# Wardrobe hints create temporary Units without an active battle scene. Their
+# hat/weapon buff and artifact buff register scene listeners in onPlaced and
+# remove them in onCleared, which otherwise reaches DispatcherEventPair._-X2
+# with a null dispatcher (ActionScript TypeError #1009). Guard only these two
+# tiny listener-only methods in each class; original behavior remains intact
+# whenever Singletons._-t.scene is available.
+_WARDROBE_BUFFS = (
+    ('ru.pragmatix.wormix.objects.buffs.weapons', '_-9G'),
+    ('ru.pragmatix.wormix.objects.buffs.buff', '_-I1A'),
+)
 
 def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
-    """Guard two wardrobe-preview buff callbacks; support game-only/overlay SWFs.
+    """Guard the wardrobe hat and artifact buffs, preserving unrelated bytes.
 
-    Returns (swf, non-sensitive report). The patch is idempotent and validates
-    that no unrelated AVM2 method or SWF tag is modified. Does not patch the
-    global priority dispatcher or alter event delivery inside real battles.
+    Works on original SWFs, on existing launcher/control-patched SWFs, and on
+    SWFs already carrying an earlier hat-only wardrobe fix. Each guard is
+    idempotent. Refuses unfamiliar buff methods rather than overwriting them.
     """
-    import struct, zlib
+    import struct, zlib, hashlib
     engine = _import_engine(_V5_SOURCE, 'wardrobe_abc_engine')
     if len(source) < 12 or source[:3] not in (b'CWS', b'FWS'):
         raise ValueError('Wardrobe fix supports only CWS and FWS SWFs')
@@ -2952,25 +2948,29 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
     target = None
     for start,ds,end in matches:
         tag = raw[ds:end]
-        # Avoid fully parsing additional overlay modules unless necessary.
+        # Avoid decoding supplementary, non-game DoABC modules.
         if b'DesktopGirderCrosshair' not in tag or b'DispatcherEventPair' not in tag:
             continue
         abc_start = tag.find(b'\x00', 4) + 1
         if abc_start < 5:
             raise ValueError('Malformed game DoABC name')
         abc = engine.ABC(tag[abc_start:])
-        if _WARDROBE_BUFF in abc.instances:
+        if any(cls in abc.instances for cls in _WARDROBE_BUFFS):
             if target is not None:
-                raise ValueError('Multiple game DoABC blocks contain wardrobe buff')
+                raise ValueError('Multiple game DoABC blocks contain wardrobe buffs')
             target = (start,ds,end,tag,abc_start,abc)
     if target is None:
-        raise ValueError('The expected original _-9G wardrobe buff is absent')
+        raise ValueError('The expected wardrobe buff classes are absent')
     start,ds,end,tag,abc_start,abc = target
+    missing = [cls for cls in _WARDROBE_BUFFS if cls not in abc.instances]
+    if missing:
+        raise ValueError('Missing required wardrobe buff classes: ' + repr(missing))
     pool = abc.pool
     q_singletons = pool.mnidx('ru.pragmatix.wormix.controller', 'Singletons')
     q_services = pool.mnidx('', '_-t')
     q_scene = pool.mnidx('', 'scene')
-    # Confirm that the exact scene object passed to the dispatcher is guarded.
+    # Byte-identical to the object supplied as the listener dispatcher in
+    # the original onPlaced/onCleared handlers for BOTH buff classes.
     scene_access = (b'\x60' + engine.u30(q_singletons) +
                     b'\x66' + engine.u30(q_services) +
                     b'\x66' + engine.u30(q_scene))
@@ -2988,48 +2988,55 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
     prefix = guards.bytes()
     changes = {}
     already = []
-    for method, listener in (('onPlaced','addListener'),('onCleared','removeListener')):
-        body = abc.body(_WARDROBE_BUFF, method)
-        code = body['code']
-        name = pool.mnidx('', listener)
-        call_tail = b'\x4f' + engine.u30(name) + b'\x03\x47'
-        is_guarded = code.startswith(b'\xd0\x30' + prefix)
-        old_remainder = code[2+len(prefix):] if is_guarded else code[2:]
-        if not code.startswith(b'\xd0\x30') or old_remainder.count(scene_access) != 1 or not code.endswith(call_tail):
-            raise ValueError('Unexpected _-9G.{} layout; refusing unsafe wardrobe fix'.format(method))
-        if is_guarded:
-            already.append(method)
-            continue
-        # Inserting *after* getlocal0/pushscope avoids changing initial scope
-        # depth. All original branch source/target offsets shift equally.
-        # Neither target method contains exception handlers.
-        p = engine.Reader(abc.r.b, body['start'])
-        for _ in range(5): p.u30()
-        code_size = p.u30()
-        p.sl(code_size)
-        if p.u30() != 0:
-            raise ValueError('Unexpected AVM2 exception table in ' + method)
-        revised = code[:2] + prefix + code[2:]
-        abc.setbody(_WARDROBE_BUFF, method, revised, body['locals'], body['maxstack'])
-        changes[method] = (body['method'],code,revised)
+    for cls in _WARDROBE_BUFFS:
+        for method,listener in (('onPlaced','addListener'),
+                                ('onCleared','removeListener')):
+            body = abc.body(cls, method)
+            code = body['code']
+            label = cls[1] + '.' + method
+            # The original hat-only patch placed the same guard immediately
+            # after getlocal0/pushscope. Recognize it before validating the
+            # original scene-access count, so repeated application is safe.
+            patched = code.startswith(b'\xd0\x30' + prefix)
+            original = (code[:2] + code[2+len(prefix):]) if patched else code
+            q_listener = pool.mnidx('', listener)
+            call_tail = b'\x4f' + engine.u30(q_listener) + b'\x03\x47'
+            if (not original.startswith(b'\xd0\x30') or
+                    original.count(scene_access) != 1 or
+                    not original.endswith(call_tail) or
+                    len(original) != 41):
+                raise ValueError('Unexpected {} bytecode; refusing unsafe wardrobe fix'.format(label))
+            # Exception offsets would require separate relocation. Neither
+            # original method uses an exception table.
+            rd = engine.Reader(abc.r.b, body['start'])
+            for _ in range(5): rd.u30()
+            rd.sl(rd.u30())
+            if rd.u30() != 0:
+                raise ValueError('Unexpected AVM2 exception table in ' + label)
+            if patched:
+                already.append(label)
+                continue
+            revised = code[:2] + prefix + code[2:]
+            abc.setbody(cls, method, revised, body['locals'], body['maxstack'])
+            changes[body['method']] = (label, revised)
     if changes:
         tag2 = tag[:abc_start] + abc.output()
         hdr = struct.pack('<HI', (82 << 6) | 63, len(tag2))
         updated = raw[:start] + hdr + tag2 + raw[end:]
         updated = updated[:4] + struct.pack('<I',len(updated)) + updated[8:]
-        # Parsed again from serialized bytes, validating full constant pool,
-        # class traits, and 48k+ AVM2 method bodies.
+        # Validate all method bodies after writing the modified DoABC.
         verified = engine.ABC(tag2[abc_start:])
         if len(verified.bodies) != len(abc.bodies):
             raise AssertionError('AVM2 method count changed')
         for mid,orig in abc.bodies.items():
             after = verified.bodies[mid]['code']
-            if mid in {v[0] for v in changes.values()}:
-                if after != next(v[2] for v in changes.values() if v[0] == mid):
-                    raise AssertionError('Wardrobe method serialization mismatch')
+            if mid in changes:
+                if after != changes[mid][1]:
+                    raise AssertionError('Wardrobe method serialization mismatch: '+changes[mid][0])
             elif after != orig['code']:
                 raise AssertionError('Unrelated method body changed: {}'.format(mid))
-        if raw[:4] != updated[:4] or raw[8:start] != updated[8:start] or raw[end:] != updated[start+len(hdr)+len(tag2):]:
+        if (raw[:4] != updated[:4] or raw[8:start] != updated[8:start] or
+                raw[end:] != updated[start+len(hdr)+len(tag2):]):
             raise AssertionError('Unrelated SWF tags changed')
     else:
         updated = raw
@@ -3041,22 +3048,22 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
         result = bytes(updated)
     else:
         raise ValueError('Unknown SWF compression: ' + str(chosen))
-    # Uncompressed bytes are reproducible even if zlib changes its output.
     decoded = (result if result[:3] == b'FWS' else
                b'FWS'+result[3:8]+zlib.decompress(result[8:]))
     if decoded != updated:
         raise AssertionError('Wardrobe patch SWF recompression failed')
     return result, {'status':'static-pass',
-                    'source_sha256': _sha(source), 'output_sha256': _sha(result),
-                    'output_bytes':len(result),
-                    'changed_methods': sorted(changes),
+                    'changed_methods': sorted(v[0] for v in changes.values()),
                     'already_guarded_methods': sorted(already),
-                    'buff_class': 'ru.pragmatix.wormix.objects.buffs.weapons::_-9G',
-                    'reason':'wardrobe hint hat buff lacks active battle scene',
-                    'battle_listeners_untouched_when_scene_present':True,
-                    'unrelated_methods_preserved':True,
-                    'non_abc_tags_preserved':True,
-                    'runtime_tested':False}
+                    'buff_classes': ['::'.join(cls) for cls in _WARDROBE_BUFFS],
+                    'reason':'wardrobe hat and artifact preview have no active battle scene',
+                    'battle_listeners_untouched_when_scene_present': True,
+                    'unrelated_methods_preserved': True,
+                    'non_abc_tags_preserved': True,
+                    'source_sha256': hashlib.sha256(source).hexdigest(),
+                    'output_sha256': hashlib.sha256(result).hexdigest(),
+                    'output_bytes': len(result),
+                    'runtime_tested': False}
 
 def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compression='keep'):
     size, hashes = _inspect(source)
@@ -3073,7 +3080,7 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     if b'__continuousGirderLastTick' in source:
         raise ValueError('Smooth-girder patch already appears present. Supply the original SWF.')
     print('Input profile:', profile, '(AVM2 methods:',size,')')
-    # Stage 0: wardrobe preview may create hats with battle-only buff listeners.
+    # Stage 0: wardrobe previews can create hats and artifacts with battle-only buff listeners.
     current,wardrobe_report=patch_wardrobe_scene_guards(source)
     print('PASS: wardrobe / missing battle scene null guards')
     # Stage 1: 103.5 degrees/s smooth-arrow rotation; Shift = 18 degrees/s.
