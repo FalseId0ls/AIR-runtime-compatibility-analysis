@@ -3482,6 +3482,437 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
                 'output_sha256':hashlib.sha256(out).hexdigest(),'runtime_tested':False}
 
 
+# --- P: compact opponent move order overlay (client-side and read-only) ---
+# This is appended after the O/Q overlay patch engine. It inserts a separate,
+# tiny DoABC for arenamod::OpponentTurnOrder and hooks only key down/up.
+# Data comes from the existing game master & live unit roster. It does not
+# read/write multiplayer packets, change turn selection, or manipulate units.
+
+def _build_opponent_turn_order_abc(e):
+    b=e.Builder();q=b.q
+    Q={key:q('',key) for key in ('Object','void','Boolean','int','String',
+        'onKeyDown','onKeyUp','onFrame','hide','refresh','keyCode','panel','label',
+        'shown','held','known','last','battleScreen','lastText','highlight','visible','length','indexOf',
+        'push','text','x','y','alpha','touchable','addChild','removeFromParent',
+        'addEventListener','activeScreenID','screenNavigator','activeScreen',
+        'BATTLE_SCENE','isLocal','getAllUnits','disposed','hp','squad','getId')}
+    Q.update({'mod':q('wormixmod','OpponentTurnOrder'),
+        'Application':q('ru.pragmatix.wormix.controller','Application')})
+    # Application resides in a different package in the existing O/Q overlay.
+    Q['Application']=q('','Application')
+    Q['screenConst']=q('ru.pragmatix.wormix.gui.screen','_-FR')
+    Q['Singletons']=q('ru.pragmatix.wormix.controller','Singletons')
+    Q['services']=q('','_-t');Q['gameMaster']=q('','gameMaster')
+    Q['localTurn']=q('ru.pragmatix.wormix.game:IGameMaster','localTurn')
+    Q['activeUnit']=q('ru.pragmatix.wormix.game:IGameMaster','activeUnit')
+    Q['squadI']=q('ru.pragmatix.wormix.objects:IUnit','squad')
+    Q['hpI']=q('ru.pragmatix.wormix.objects:IUnit','hp')
+    Q['disposedI']=q('ru.pragmatix.wormix.objects:IUnit','disposed')
+    Q['Sprite']=q('starling.display','Sprite')
+    Q['Quad']=q('starling.display','Quad')
+    Q['TextField']=q('starling.text','TextField')
+    Q['TextFormat']=q('starling.text','TextFormat')
+    Q['Array']=q('','Array')
+    Q['enterFrame']=q('','ENTER_FRAME')
+    Q['Event']=q('starling.events','Event')
+    arr=b.runtime()
+    Q['arr']=arr
+    Q['bg']=b.uint(0x172236);Q['white']=b.uint(0xffffff);Q['gold']=b.uint(0x806D23)
+    opacity=b.dbl(0.88)
+    def gl(a,n):e.get(a,n)
+    def sl(a,n):e.put(a,n)
+    def prop(a,name):a.op(0x60,Q['mod']);a.op(0x66,Q[name])
+    def setp(a,name,fn):a.op(0x60,Q['mod']);fn();a.op(0x61,Q[name])
+    def pstr(a,s):a.op(0x2c,b.s(s))
+    def pu(a,n):a.op(0x25,n)
+    def ret(a,yes):a.op(0x26 if yes else 0x27);a.op(0x48)
+
+    # iinit, cinit, script init (same valid structure as existing O/Q helper).
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0xd0);a.op(0x49,0);a.op(0x47);iinit=a.out()
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0x47);cinit=a.out()
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0x5d,Q['mod']);a.op(0x60,Q['Object']);a.op(0x30)
+    a.op(0x60,Q['Object']);a.op(0x58,0);a.op(0x1d);a.op(0x68,Q['mod']);a.op(0x47)
+    scriptinit=a.out()
+
+    # hide(): removes the scene-local, self-refreshed display. Keep roster
+    # references while toggled off so the next move remains predictable.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    setp(a,'shown',lambda:a.op(0x27))
+    prop(a,'panel');a.br(0x12,'done')
+    prop(a,'panel');a.op(0x26);a.op(0x4f,Q['removeFromParent'],1)
+    setp(a,'panel',lambda:a.op(0x20))
+    setp(a,'label',lambda:a.op(0x20))
+    setp(a,'highlight',lambda:a.op(0x20))
+    a.mark('done');a.op(0x47);hide=a.out()
+
+    # onKeyUp: only P key is consumed; all original keys flow to their handlers.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    gl(a,1);a.op(0x66,Q['keyCode']);a.op(0x24,80);a.br(0x14,'false')
+    setp(a,'held',lambda:a.op(0x27))
+    ret(a,True)
+    a.mark('false');ret(a,False);up=a.out()
+
+    # onKeyDown: only P is handled, and key repeat is suppressed. The full
+    # overlay is owned by the Starling battle screen, not by the network model.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    gl(a,1);a.op(0x66,Q['keyCode']);a.op(0x24,80);a.br(0x14,'false')
+    prop(a,'held');a.br(0x11,'true')
+    setp(a,'held',lambda:a.op(0x26))
+    prop(a,'shown');a.br(0x12,'open')
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
+    a.br(0x10,'true')
+    a.mark('open')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.br(0x12,'true')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreenID'])
+    a.op(0x60,Q['screenConst']);a.op(0x66,Q['BATTLE_SCENE']);a.br(0x14,'true')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreen']);sl(a,2)
+    gl(a,2);a.br(0x12,'true')
+    # Avoid retaining team references between distinct battle screens.
+    prop(a,'battleScreen');gl(a,2);a.br(0x13,'same_screen')
+    setp(a,'known',lambda:a.op(0x20))
+    setp(a,'last',lambda:a.op(0x20))
+    setp(a,'battleScreen',lambda:gl(a,2))
+    a.mark('same_screen')
+    a.op(0x5d,Q['Sprite']);a.op(0x4a,Q['Sprite'],0);sl(a,3)
+    gl(a,3);a.op(0x27);a.op(0x61,Q['touchable'])
+    gl(a,3);a.op(0x24,10);a.op(0x61,Q['x'])
+    gl(a,3);a.op(0x25,120);a.op(0x61,Q['y'])
+    # dark translucent 246x218 backdrop
+    a.op(0x5d,Q['Quad']);pu(a,246);pu(a,218);a.op(0x2e,Q['bg']);a.op(0x4a,Q['Quad'],3);sl(a,4)
+    gl(a,4);a.op(0x2f,opacity);a.op(0x61,Q['alpha'])
+    gl(a,3);gl(a,4);a.op(0x4f,Q['addChild'],1)
+    # Thin gold highlight behind the next character (not just a text arrow).
+    a.op(0x5d,Q['Quad']);pu(a,232);a.op(0x24,18);a.op(0x2e,Q['gold'])
+    a.op(0x4a,Q['Quad'],3);sl(a,7)
+    gl(a,7);a.op(0x27);a.op(0x61,Q['visible'])
+    gl(a,7);a.op(0x24,7);a.op(0x61,Q['x'])
+    gl(a,3);gl(a,7);a.op(0x4f,Q['addChild'],1)
+    setp(a,'highlight',lambda:gl(a,7))
+    # TextFormat('Arial',13,white) for reliable embedded/system text rendering
+    a.op(0x5d,Q['TextFormat']);pstr(a,'Arial');a.op(0x24,13);a.op(0x2e,Q['white'])
+    a.op(0x4a,Q['TextFormat'],3);sl(a,5)
+    a.op(0x5d,Q['TextField']);pu(a,232);pu(a,207);pstr(a,'');gl(a,5)
+    a.op(0x4a,Q['TextField'],4);sl(a,6)
+    gl(a,6);a.op(0x24,7);a.op(0x61,Q['x'])
+    gl(a,6);a.op(0x24,6);a.op(0x61,Q['y'])
+    gl(a,3);gl(a,6);a.op(0x4f,Q['addChild'],1)
+    gl(a,2);gl(a,3);a.op(0x4f,Q['addChild'],1)
+    setp(a,'panel',lambda:gl(a,3))
+    setp(a,'label',lambda:gl(a,6))
+    setp(a,'shown',lambda:a.op(0x26))
+    # Attach Starling frame callback to the visible sprite (not a global tick).
+    gl(a,3);a.op(0x60,Q['Event']);a.op(0x66,Q['enterFrame'])
+    a.op(0x60,Q['mod']);a.op(0x66,Q['onFrame'])
+    a.op(0x4f,Q['addEventListener'],2)
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['refresh'],0)
+    a.mark('true');ret(a,True)
+    a.mark('false');ret(a,False)
+    down=a.out()
+
+    # onFrame: called by Starling on the display tree each frame while visible.
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0x60,Q['mod']);a.op(0x4f,Q['refresh'],0);a.op(0x47)
+    frame=a.out()
+
+    # refresh locals: 1=master, 2=allUnits, 3=index, 4=unit, 5=known,
+    # 6=active, 7=lastIdx, 8=scanIdx, 9=next, 10=text, 11=shownCount,
+    # 12=length, 13=origin, 14=scanCount, 15=squad, 16=screen.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    prop(a,'shown');a.br(0x12,'done')
+    prop(a,'label');a.br(0x12,'done')
+    prop(a,'highlight');a.op(0x27);a.op(0x61,Q['visible'])
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.br(0x12,'remove')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreenID'])
+    a.op(0x60,Q['screenConst']);a.op(0x66,Q['BATTLE_SCENE']);a.br(0x14,'remove')
+    a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreen']);sl(a,16)
+    prop(a,'battleScreen');gl(a,16);a.br(0x14,'remove')
+    a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);sl(a,1)
+    gl(a,1);a.br(0x12,'done')
+    gl(a,1);a.op(0x66,Q['gameMaster']);sl(a,1)
+    gl(a,1);a.br(0x12,'done')
+    gl(a,1);a.op(0x26);a.op(0x46,Q['getAllUnits'],1);sl(a,2)
+    gl(a,2);a.br(0x12,'done')
+    prop(a,'known');sl(a,5)
+    gl(a,5);a.br(0x11,'known_ok')
+    a.op(0x5d,Q['Array']);a.op(0x4a,Q['Array'],0);sl(a,5)
+    setp(a,'known',lambda:gl(a,5))
+    a.mark('known_ok')
+    a.op(0x24,0);sl(a,3)
+    a.br(0x10,'scan_guard')
+    a.mark('scan',back=True)
+    gl(a,2);gl(a,3);a.op(0x66,Q['arr']);sl(a,4)
+    gl(a,4);a.br(0x12,'scan_next')
+    gl(a,4);a.op(0x66,Q['squadI']);sl(a,15)
+    gl(a,15);a.br(0x12,'scan_next')
+    gl(a,15);a.op(0x46,Q['isLocal'],0);a.br(0x11,'scan_next')
+    gl(a,5);gl(a,4);a.op(0x46,Q['indexOf'],1);a.b.extend(b'\x24\xff');a.br(0x14,'scan_next')
+    gl(a,5);gl(a,4);a.op(0x46,Q['push'],1);a.op(0x29)
+    a.mark('scan_next');a.op(0xc2,3)
+    a.mark('scan_guard');gl(a,3);gl(a,2);a.op(0x66,Q['length']);a.br(0x15,'scan')
+    # Update last seen opponent during their active turn. Do not mistake
+    # non-player summons/other teams for an opponent teammate.
+    gl(a,1);a.op(0x46,Q['localTurn'],0);a.br(0x11,'skip_active')
+    gl(a,1);a.op(0x66,Q['activeUnit']);sl(a,6)
+    gl(a,6);a.br(0x12,'skip_active')
+    gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x15,'skip_active')
+    setp(a,'last',lambda:gl(a,6))
+    a.mark('skip_active')
+    # next index = (last alive enemy's position + 1), wrapping. Keeping the
+    # original array also preserves position if last-seen character has died.
+    gl(a,5);a.op(0x66,Q['length']);sl(a,12)
+    prop(a,'last');sl(a,6)
+    a.b.extend(b'\x24\xff');sl(a,7)
+    gl(a,6);a.br(0x12,'last_done')
+    gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);sl(a,7)
+    a.mark('last_done')
+    gl(a,7);a.op(0x24,1);a.op(0xa0);sl(a,13)
+    a.op(0x20);sl(a,9)
+    a.op(0x24,0);sl(a,14)
+    a.br(0x10,'next_guard')
+    a.mark('next_scan',back=True)
+    gl(a,13);gl(a,14);a.op(0xa0);sl(a,8)
+    gl(a,8);gl(a,12);a.br(0x15,'under_len')
+    gl(a,8);gl(a,12);a.op(0xa1);sl(a,8)
+    a.mark('under_len')
+    gl(a,5);gl(a,8);a.op(0x66,Q['arr']);sl(a,4)
+    gl(a,4);a.br(0x12,'next_continue')
+    gl(a,4);a.op(0x66,Q['disposedI']);a.br(0x11,'next_continue')
+    gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'next_continue')
+    gl(a,4);sl(a,9)
+    a.br(0x10,'next_done')
+    a.mark('next_continue');a.op(0xc2,14)
+    a.mark('next_guard');gl(a,14);gl(a,12);a.br(0x15,'next_scan')
+    a.mark('next_done')
+    # Build a small, strictly read-only multiline label. HP is the visible
+    # identity; object references are used internally to survive damage.
+    pstr(a,'ENEMY ORDER  [P]\n');sl(a,10)
+    a.op(0x24,0);sl(a,3)
+    a.op(0x24,0);sl(a,11)
+    a.br(0x10,'text_guard')
+    a.mark('text_loop',back=True)
+    gl(a,5);gl(a,3);a.op(0x66,Q['arr']);sl(a,4)
+    gl(a,4);a.br(0x12,'text_next')
+    gl(a,4);a.op(0x66,Q['disposedI']);a.br(0x11,'text_next')
+    gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'text_next')
+    # Max 8 rows to stay inside the compact panel.
+    gl(a,11);a.op(0x24,8);a.br(0x18,'text_done')
+    gl(a,10);gl(a,4);gl(a,9);a.br(0x14,'not_next')
+    pstr(a,'> ');a.br(0x10,'got_prefix')
+    a.mark('not_next');pstr(a,'  ')
+    a.mark('got_prefix');a.op(0xa0)
+    gl(a,11);a.op(0x24,1);a.op(0xa0);a.op(0x70);a.op(0xa0)
+    pstr(a,'.  ');a.op(0xa0)
+    gl(a,4);a.op(0x66,Q['hpI']);a.op(0x70);a.op(0xa0)
+    pstr(a,' HP');a.op(0xa0)
+    gl(a,4);gl(a,9);a.br(0x14,'no_next_suffix')
+    pstr(a,'  < NEXT');a.op(0xa0)
+    prop(a,'highlight');gl(a,11);a.op(0x24,18);a.op(0xa2)
+    a.op(0x24,26);a.op(0xa0);a.op(0x61,Q['y'])
+    prop(a,'highlight');a.op(0x26);a.op(0x61,Q['visible'])
+    a.mark('no_next_suffix');pstr(a,'\n');a.op(0xa0)
+    sl(a,10)
+    a.op(0xc2,11)
+    a.mark('text_next');a.op(0xc2,3)
+    a.mark('text_guard');gl(a,3);gl(a,12);a.br(0x15,'text_loop')
+    a.mark('text_done')
+    gl(a,11);a.op(0x24,0);a.br(0x14,'show')
+    gl(a,10);pstr(a,'  No surviving opponents');a.op(0xa0);sl(a,10)
+    a.mark('show')
+    prop(a,'lastText');gl(a,10);a.br(0x13,'done')
+    setp(a,'lastText',lambda:gl(a,10))
+    prop(a,'label');gl(a,10);a.op(0x61,Q['text'])
+    a.br(0x10,'done')
+    a.mark('remove')
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
+    setp(a,'known',lambda:a.op(0x20))
+    setp(a,'last',lambda:a.op(0x20))
+    setp(a,'battleScreen',lambda:a.op(0x20))
+    a.mark('done');a.op(0x47)
+    refresh=a.out()
+
+    methods=[(0,Q['void'],[]),(0,Q['void'],[]),(0,Q['void'],[]),
+             (1,Q['Boolean'],[Q['Object']]),(1,Q['Boolean'],[Q['Object']]),
+             (0,Q['void'],[]),(1,Q['void'],[Q['Object']]),(0,Q['void'],[])]
+    codes=[(iinit,2,1,4,5),(cinit,1,1,3,4),(scriptinit,3,1,1,3),
+           (down,12,8,3,4),(up,3,2,3,4),(hide,3,1,3,4),
+           (frame,2,2,3,4),(refresh,14,17,3,4)]
+    output=bytearray(b.constants());output+=e.vu(len(methods))
+    for argc,ret,args in methods:
+        output+=e.vu(argc)+e.vu(ret)
+        for arg in args:output+=e.vu(arg)
+        output+=e.vu(0)+b'\0'
+    output+=e.vu(0)  # metadata
+    output+=e.vu(1)+e.vu(Q['mod'])+e.vu(Q['Object'])+b'\0'+e.vu(0)+e.vu(0)+e.vu(0)
+    output+=e.vu(1)+e.vu(14)  # 9 slots + 5 static methods
+    for name,typeq in [('panel',Q['Object']),('label',Q['Object']),('shown',Q['Boolean']),
+        ('held',Q['Boolean']),('known',Q['Object']),('last',Q['Object']),
+        ('battleScreen',Q['Object']),('lastText',Q['String']),('highlight',Q['Object'])]:
+        output+=e.vu(Q[name])+b'\0'+e.vu(0)+e.vu(typeq)+e.vu(0)
+    for i,name in [(3,'onKeyDown'),(4,'onKeyUp'),(5,'hide'),(6,'onFrame'),(7,'refresh')]:
+        output+=e.vu(Q[name])+b'\1'+e.vu(0)+e.vu(i)
+    output+=e.vu(1)+e.vu(2)+e.vu(1)+e.vu(Q['mod'])+b'\4'+e.vu(1)+e.vu(0)
+    output+=e.vu(len(codes))
+    for i,(code,stack,localcount,idepth,mdepth) in enumerate(codes):
+        output+=(e.vu(i)+e.vu(stack)+e.vu(localcount)+e.vu(idepth)+e.vu(mdepth)+
+                 e.vu(len(code))+code+e.vu(0)+e.vu(0))
+    result=bytes(output);parsed=e.ABC(result)
+    assert len(parsed.methods)==8 and len(parsed.bodies)==8
+    assert parsed.mname(parsed.instances[0]['name'])=='wormixmod::OpponentTurnOrder'
+    assert all(parsed.bodies[i]['code']==codes[i][0] for i in range(8))
+    return result,{'mod_class':'wormixmod::OpponentTurnOrder', 'mode':'read-only',
+        'display':'live opponent HP order, next surviving character marked',
+        'source':'live game master squads/units', 'methods':8}
+
+
+def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
+    """Incremental P overlay for Q/O-patched SWFs; repeat-safe.
+
+    One independent new DoABC and two keyboard input-method prefixes. No
+    changes to the game master, network serializers, unit stats or assets.
+    """
+    if engine is None:
+        engine=_import_engine(_OPPONENT_SOURCE,'arena_opponent_turn_order_p')
+    import struct,zlib,hashlib
+    raw,sig=engine.unpack_swf(swf)
+    tags=list(engine.swf_tag_records(raw))
+    wanted,details=_build_opponent_turn_order_abc(engine)
+    ptag=b'OpponentTurnOrderMod\0'
+    extra=[];games=[];oldmod=[]
+    for k,s,ds,end in tags:
+        if k!=82:continue
+        prefix,body=engine.doabc_parts(bytes(raw[ds:end]))
+        if prefix.endswith(ptag):extra.append((s,end,prefix,body))
+        elif prefix.endswith(engine.MOD_TAG_NAME):oldmod.append((s,end,prefix,body))
+        elif engine.method_in_class(engine.ABC(body),engine.KEY_CLASS,'keyDownHandler',False) is not None:
+            games.append((s,end,prefix,body))
+    if len(games)!=1 or len(oldmod)!=1 or len(extra)>1:
+        raise ValueError('P patch requires exactly one game ABC and existing O/Q opponent arsenal overlay')
+    if not extra and not oldmod[0][3]==_build_dual_arsenal_abc(engine)[0]:
+        raise ValueError('P patch requires installed v9 Q/O overlay. Apply --arsenal-q-only first.')
+    if extra and extra[0][3]!=wanted:
+        raise ValueError('Existing P overlay differs from verified implementation; no overwrite')
+    gs,ge,gprefix,gabc=games[0]
+    a=engine.ABC(gabc)
+    # Reuse the installed public method names, and append the one QName for
+    # the new P class. The existing 'arenamod' namespace is already defined.
+    pclasses=a.find_multiname('OpponentTurnOrder','wormixmod')
+    qdowns=a.find_multiname('onKeyDown','')
+    qups=a.find_multiname('onKeyUp','')
+    if not qdowns or not qups:
+        raise ValueError('Installed O/Q keyboard method names not found')
+    namespace=next((i for i,x in enumerate(a.namespaces)
+        if x and x[0]==0x16 and a.strings[x[1]]=='wormixmod'),None)
+    if namespace is None:raise ValueError('O/Q wormixmod namespace missing')
+    edits=[]
+    if pclasses:
+        if len(pclasses)!=1:raise ValueError('Ambiguous P class QName')
+        qp=pclasses[0]
+    else:qp=len(a.multinames)
+    pdown=qdowns[0];pup=qups[0]
+    def hook(qmethod):
+        return (b'\x60'+engine.vu(qp)+b'\xd1\x46'+engine.vu(qmethod)+
+                b'\x01\x12\x01\x00\x00\x47')
+    replacements={};state=[]
+    for method,idx in [('keyDownHandler',pdown),('keyUpHandler',pup)]:
+        mid=engine.method_in_class(a,engine.KEY_CLASS,method,False)
+        body=a.bodies[mid]
+        if body['exceptions']:raise ValueError('P patch refuses keyboard exception tables')
+        code=body['code'];h=hook(idx)
+        if code.startswith(h):state.append('installed')
+        else:
+            # Require the existing O/Q bool interceptor, so we never insert
+            # into unknown third-party handlers without a recognized anchor.
+            qclass=a.find_multiname('OpponentArsenal','wormixmod')
+            oldhook=(b'\x60'+engine.vu(qclass[0])+b'\xd1\x46'+engine.vu(idx)+
+                     b'\x01\x12\x01\x00\x00\x47')
+            if not code.startswith(oldhook):
+                raise ValueError('Unexpected '+method+' keyboard hook. No modifications written.')
+            state.append('new')
+            replacements[mid]=engine.encode_body(a,mid,h+code)
+    if len(set(state))!=1:raise ValueError('Partially installed P patch; refusing inconsistent state')
+    if state[0]=='installed' and not extra:
+        raise ValueError('P keyboard hooks exist but overlay tag is missing')
+    if state[0]=='new' and extra:
+        raise ValueError('P overlay tag exists but keyboard hooks are missing')
+    mods=[]
+    if replacements:
+        patched=bytearray(gabc)
+        for mid in sorted(replacements,key=lambda m:a.bodies[m]['start'],reverse=True):
+            body=a.bodies[mid]
+            patched[body['start']:body['end']]=replacements[mid]
+        # Add a P QName string/multiname, keeping every original index stable.
+        if not pclasses:
+            strindex=a.strings.index('OpponentTurnOrder') if 'OpponentTurnOrder' in a.strings else a.string_count
+            if strindex==a.string_count:
+                r=engine.R(gabc,a.string_start);r.u30()
+                strings=(engine.vu(a.string_count+1)+gabc[r.p:a.string_end]+
+                    engine.vu(len(b'OpponentTurnOrder'))+b'OpponentTurnOrder')
+                patched[a.string_start:a.string_end]=strings
+            rr=engine.R(gabc,a.string_end);count=rr.u30()
+            for _ in range(count-1):rr.b1();rr.u30()
+            rr.u30()
+            for _ in range(len(a.nssets)-1):
+                z=rr.u30()
+                for __ in range(z):rr.u30()
+            mn_start=rr.p;n=rr.u30()
+            for _ in range(n-1):
+                kind=rr.b1()
+                if kind in (7,13,9,14):rr.u30();rr.u30()
+                elif kind in (15,16,27,28):rr.u30()
+                elif kind in (17,18):pass
+                elif kind==29:
+                    rr.u30();n1=rr.u30()
+                    for __ in range(n1):rr.u30()
+                else:raise ValueError('Unexpected ABC multiname kind '+str(kind))
+            mn_end=rr.p
+            # Important: insertion offsets based on original ABC; insert from
+            # high to low so string modification cannot shift multiname offset.
+            # The multi and string insertion above both use slices of `gabc`.
+            newmn=engine.vu(len(a.multinames)+1)+gabc[mn_start+len(engine.vu(len(a.multinames))):mn_end]
+            newmn+=b'\x07'+engine.vu(namespace)+engine.vu(strindex)
+            # Reconstruct to avoid reapplying a previously displaced region.
+            fixed=bytearray(gabc)
+            for mid in sorted(replacements,key=lambda m:a.bodies[m]['start'],reverse=True):
+                bb=a.bodies[mid];fixed[bb['start']:bb['end']]=replacements[mid]
+            fixed[mn_start:mn_end]=newmn
+            if strindex==a.string_count:fixed[a.string_start:a.string_end]=strings
+            patched=fixed
+        parsed=engine.ABC(bytes(patched))
+        assert parsed.mname(qp)=='wormixmod::OpponentTurnOrder'
+        for mid,ob in a.bodies.items():
+            expected=engine.replacement_code_from_body(replacements[mid]) if mid in replacements else ob['code']
+            if parsed.bodies[mid]['code']!=expected:
+                raise AssertionError('Unexpected game method modified: '+str(mid))
+        assert parsed.instances==a.instances and parsed.classes==a.classes and parsed.scripts==a.scripts
+        mods.append((gs,ge,engine.swf_tag(82,gprefix+bytes(patched))))
+    if not extra:
+        mods.append((gs,gs,engine.swf_tag(82,b'\x00\x00\x00\x00'+ptag+wanted)))
+    output=bytearray(raw)
+    for s,end,data in sorted(mods,key=lambda x:(x[0],x[1]),reverse=True):
+        output[s:end]=data
+    output[4:8]=struct.pack('<I',len(output))
+    compression=sig.decode('ascii').lower() if compression=='keep' else compression
+    if compression=='cws':result=b'CWS'+output[3:8]+zlib.compress(output[8:],9)
+    elif compression=='fws':result=bytes(output)
+    else:raise ValueError('Unsupported SWF compression')
+    restored,_=engine.unpack_swf(result)
+    rt=list(engine.swf_tag_records(restored))
+    before=[bytes(raw[s:end]) for k,s,ds,end in tags if k!=82]
+    after=[bytes(restored[s:end]) for k,s,ds,end in rt if k!=82]
+    assert before==after,'Non-ABC resources unexpectedly changed'
+    count=0
+    for k,s,ds,end in rt:
+        if k!=82:continue
+        prefix,body=engine.doabc_parts(restored[ds:end])
+        if prefix.endswith(ptag):
+            assert body==wanted;count+=1
+    assert count==1
+    return result,{'status':'static-pass','feature':'P opponent HP turn-order overlay',
+        'upgrade':state[0], 'modified_methods':list(('keyDownHandler','keyUpHandler') if replacements else ()),
+        'new_DoABC':not bool(extra), 'other_assets_preserved':True,
+        'output_sha256':hashlib.sha256(result).hexdigest(),'runtime_tested':False,
+        'prediction':'round-robin squad order inferred from live roster; resync on observed enemy turns'}
+
+
 def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compression='keep'):
     size, hashes = _inspect(source)
     profile = None
@@ -3530,6 +3961,9 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     # own turn Q falls through to the game's native selectable weapon menu.
     current,q_report=patch_self_arsenal_q(current,'keep',engine=opponent)
     print('PASS: Q self-arsenal preview off-turn; native Q selection on-turn')
+    # Stage 6: P toggles a small, read-only opponent HP move-order panel.
+    current,p_report=patch_opponent_turn_order_p(current,'keep',engine=opponent)
+    print('PASS: P opponent HP turn order, next-actor prediction and fainted removal')
     # Optional captured-login injection, entirely separate from input actions.
     if login_bin is not None:
         current,login_report=opponent.patch_swf(current,login_bin,'keep')
@@ -3570,10 +4004,11 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
         'output_bytes':len(current), 'smooth_speed_deg_s':103.5,
         'shift_speed_deg_s':18,'A_D_degrees':'30 or 22.5 per original girder property',
         'O':'read-only opponent arsenal', 'Q':'self arsenal read-only on opponent move / native selectable on own move',
+        'P':'opponent live HP move-order panel, next mover highlighted, fainted hidden',
         '0':'instant charge and release',
         'login_bin_applied':login_bin is not None,
         'other_swf_tags_preserved':True,'runtime_tested':False,
-        'overlay':overlay_report, 'self_arsenal':q_report, 'wardrobe':wardrobe_report}
+        'overlay':overlay_report, 'self_arsenal':q_report, 'turn_order_p':p_report, 'wardrobe':wardrobe_report}
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3582,6 +4017,7 @@ def main(argv=None):
     p.add_argument('--compatible-variant',action='store_true',help='Allow unrelated changes when original control method fingerprints still match')
     p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
     p.add_argument('--arsenal-q-only',action='store_true',help='Upgrade an already O-arsenal-patched SWF to Q self-arsenal mode without reapplying existing patches')
+    p.add_argument('--turn-order-p-only',action='store_true',help='Add a P opponent HP turn-order panel to an existing O/Q-patched SWF without modifying other features')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
     p.add_argument('--report',type=Path,help='Write JSON with hashes and patch outcomes, not credentials')
@@ -3590,9 +4026,9 @@ def main(argv=None):
     try:
         source=args.input.read_bytes()
         packet=args.login_bin.read_bytes() if args.login_bin else None
-        if args.wardrobe_only or args.arsenal_q_only:
+        if args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only:
             if packet is not None:
-                raise ValueError('--login-bin is not applicable with incremental --wardrobe-only / --arsenal-q-only')
+                raise ValueError('--login-bin cannot be used with incremental --wardrobe-only / --arsenal-q-only / --turn-order-p-only')
             result=source
             report={'status':'static-pass'}
             if args.wardrobe_only:
@@ -3601,6 +4037,10 @@ def main(argv=None):
                 result,qreport=patch_self_arsenal_q(result,compression='keep')
                 report={'status':'static-pass','arsenal_q':qreport,
                         'wardrobe':report if args.wardrobe_only else None}
+            if args.turn_order_p_only:
+                result,preport=patch_opponent_turn_order_p(result,compression='keep')
+                report={'status':'static-pass','turn_order_p':preport,
+                        'previous':report if (args.wardrobe_only or args.arsenal_q_only) else None}
             if args.compression != 'keep':
                 import zlib,struct
                 raw=result if result[:3]==b'FWS' else b'FWS'+result[3:8]+zlib.decompress(result[8:])
