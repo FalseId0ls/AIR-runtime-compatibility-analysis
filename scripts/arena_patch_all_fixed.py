@@ -3395,6 +3395,150 @@ def _build_dual_arsenal_abc(e, *, legacy_local_profile=False):
     return out,{'class':e.MOD_CLASS,'version':(9 if legacy_local_profile else 10),'keys':{'O':'read-only opponent','Q_opponent_turn':'read-only local battle squad','Q_own_turn':'native selectable'},'mod_methods':7}
 
 
+
+# --- O/Q read-only bag lifecycle safety during PvP turn transitions ---
+# The native _-JH bag view is also used by read-only O/Q overlays.  Making the
+# view "touchable=false" stops weapon selection by mouse, but *not* the native
+# screen_addedToStageHandler, which calls selectLastWeapon() through
+# Singletons._-t.gameMaster.activeUnit.  During a turn switch activeUnit may be
+# null, and additionally that native handler pauses the battle timer, alters
+# the game interface, and attaches live battle listeners.  Read-only previews
+# should execute Feathers' base stage lifecycle, not these game mutations.
+#
+# On ordinary selectable bags (touchable=true) the entire original method is
+# preserved unchanged and is reached on exactly the same instruction path.
+_BAG_LIFECYCLE_CLASS = 'ru.pragmatix.wormix.gui.battle.bag::_-JH'
+_BAG_LIFECYCLE_FINGERPRINTS = {
+    'screen_addedToStageHandler': '5ef9f90b42e134387b5b9f2d4d61cd1e10605242350c79e4d51fafb02434e72b',
+    'screen_removedFromStageHandler': '6dc3a95c4df08f172eeee8f7154c2fb2858de1e714154cef8c1bdeabe36990a7',
+}
+
+def _guard_bag_lifecycle(e, a, method_name, orig):
+    if not orig.startswith(b'\xd0\x30'):
+        raise ValueError('Unexpected native bag lifecycle prologue in '+method_name)
+    touchable = a.find_multiname('touchable','')
+    super_handler = a.find_multiname(method_name,'feathers.controls:Screen')
+    if len(touchable) != 1 or len(super_handler) != 1:
+        raise ValueError('Cannot uniquely identify native Feathers stage lifecycle method')
+    # Callsuper must be in the original routine to ensure this is the expected
+    # inheritance chain. No generic try/catch, no global error swallowing.
+    known_super = b'\x4e'+e.vu(super_handler[0])+b'\x01'
+    if orig.count(known_super) != 1:
+        raise ValueError('Unexpected Feathers base lifecycle call in '+method_name)
+    x=e.ASM()
+    x.op(0xd0)                       # this
+    x.op(0x66,touchable[0])         # this.touchable
+    x.br(0x11,'normal')            # true => exact original body
+    x.op(0xd0)                       # this
+    x.op(0xd1)                       # stage event
+    x.op(0x4e,super_handler[0],1)  # call Feathers Screen handler only
+    x.op(0x47)                       # returnvoid
+    x.mark('normal')
+    return orig[:2]+x.out()+orig[2:]
+
+
+def patch_readonly_bag_lifecycle(swf:bytes,compression='keep',engine=None):
+    """Avoid native bag selection/timer side effects in read-only O/Q overlays.
+
+    Supports SWFs patched by the existing Mac launcher with O/Q/P already
+    installed; modifies exactly two method bodies and no arsenal overlay ABC.
+    Idempotent. Unknown/native-customized handler bytecode is rejected.
+    """
+    if engine is None:
+        engine=_import_engine(_OPPONENT_SOURCE,'arena_bag_lifecycle_guard')
+    raw,signature=engine.unpack_swf(swf)
+    tags=list(engine.swf_tag_records(raw))
+    game=[]
+    overlay_count=0
+    for kind,start,ds,end in tags:
+        if kind!=82:continue
+        prefix,abc_bytes=engine.doabc_parts(bytes(raw[ds:end]))
+        if prefix.endswith(engine.MOD_TAG_NAME):
+            overlay_count+=1
+            continue
+        a=engine.ABC(abc_bytes)
+        mid=engine.method_in_class(a,_BAG_LIFECYCLE_CLASS,
+                                    'screen_addedToStageHandler',False)
+        if mid is not None:
+            game.append((start,end,prefix,a))
+    if len(game)!=1 or overlay_count!=1:
+        raise ValueError('Expected a game bag class and one read-only O/Q arsenal overlay')
+    start,end,prefix,a=game[0]
+    replacements={};already=[]
+    for method,digest in _BAG_LIFECYCLE_FINGERPRINTS.items():
+        mid=engine.method_in_class(a,_BAG_LIFECYCLE_CLASS,method,False)
+        body=a.bodies[mid]
+        if body['exceptions'] or a.b[body['end']-2:body['end']]!=b'\x00\x00':
+            raise ValueError('Unexpected exceptions/body traits in native bag '+method)
+        # Use the original fingerprint for non-patched bodies; reconstruct the
+        # expected wrapper independently for already-patched ones.
+        actual=body['code']
+        # Existing patched form has the same original after the guard. Decode
+        # its exact fixed prefix using the known initial prologue and offsets.
+        if actual.startswith(b'\xd0\x30\xd0\x66'):
+            p=engine.R(actual,4);p.u30()
+            if p.b1()!=0x11:
+                raise ValueError('Unknown previously modified bag '+method)
+            jump=p.s24()
+            if p.x(2)!=b'\xd0\xd1' or p.b1()!=0x4e:
+                raise ValueError('Unknown previously modified bag '+method)
+            p.u30();p.u30()
+            if p.x(1)!=b'\x47':
+                raise ValueError('Unknown previously modified bag '+method)
+            orig=actual[:2]+actual[p.p:]
+            if __import__('hashlib').sha256(orig).hexdigest()!=digest:
+                raise ValueError('Noncanonical existing bag lifecycle patch: '+method)
+            expected=_guard_bag_lifecycle(engine,a,method,orig)
+            if actual!=expected:
+                raise ValueError('Previously patched bag handler differs from expected guard')
+            already.append(method)
+            continue
+        if __import__('hashlib').sha256(actual).hexdigest()!=digest:
+            raise ValueError('Unknown native bag lifecycle bytecode: '+method)
+        expected=_guard_bag_lifecycle(engine,a,method,actual)
+        replacements[mid]=engine.encode_body(a,mid,expected)
+    changes=[]
+    if replacements:
+        updated=bytearray(a.b)
+        for mid in sorted(replacements,key=lambda m:a.bodies[m]['start'],reverse=True):
+            b=a.bodies[mid];updated[b['start']:b['end']]=replacements[mid]
+        parsed=engine.ABC(bytes(updated))
+        if len(parsed.bodies)!=len(a.bodies):
+            raise AssertionError('AVM2 method count changed')
+        for mid,orig in a.bodies.items():
+            wanted=(engine.replacement_code_from_body(replacements[mid])
+                    if mid in replacements else orig['code'])
+            if parsed.bodies[mid]['code']!=wanted:
+                raise AssertionError('Unexpected method changed: '+str(mid))
+        if parsed.instances!=a.instances or parsed.classes!=a.classes or parsed.scripts!=a.scripts:
+            raise AssertionError('Native game trait metadata changed')
+        updated_tag=engine.swf_tag(82,prefix+bytes(updated))
+        raw[start:end]=updated_tag
+        raw[4:8]=__import__('struct').pack('<I',len(raw))
+        changes=list(_BAG_LIFECYCLE_FINGERPRINTS)
+    fmt=signature.decode('ascii').lower() if compression=='keep' else compression
+    if fmt=='cws':result=b'CWS'+raw[3:8]+__import__('zlib').compress(raw[8:],9)
+    elif fmt=='fws':result=bytes(raw)
+    else:raise ValueError('Unsupported SWF compression')
+    verify,_=engine.unpack_swf(result)
+    newtags=list(engine.swf_tag_records(verify))
+    if len(tags)!=len(newtags):raise AssertionError('SWF tag count changed')
+    for (k,s,ds,ee),(k2,s2,ds2,ee2) in zip(tags,newtags):
+        if k!=k2 or (k!=82 and bytes(engine.unpack_swf(swf)[0][s:ee])!=bytes(verify[s2:ee2])):
+            raise AssertionError('Unrelated SWF tag changed')
+    return result,{
+        'status':'static-pass','fix':'read-only bag stage lifecycle safety',
+        'changed_methods':changes,'already_patched':already,
+        'bag_selectable_on_own_turn_unchanged':True,
+        'read_only_skips_selectLastWeapon_and_timer_mutations':True,
+        'original_method_bodies_preserved_except_targeted_two':True,
+        'other_swf_tags_preserved':True,
+        'source_sha256':_sha(swf),'output_sha256':_sha(result),
+        'output_bytes':len(result),'runtime_tested':False,
+    }
+
+
+
 def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
     """Upgrade native v8 O overlay to v9 O/Q, including existing launcher SWFs.
 
@@ -4013,6 +4157,10 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     # Stage 6: P toggles a small, read-only opponent HP move-order panel.
     current,p_report=patch_opponent_turn_order_p(current,'keep',engine=opponent)
     print('PASS: P opponent HP turn order, next-actor prediction and fainted removal')
+    # Stage 7: the native bag screen must never select a weapon or pause timers
+    # when a read-only O/Q overlay is attached during PvP turn transitions.
+    current,bag_report=patch_readonly_bag_lifecycle(current,'keep',engine=opponent)
+    print('PASS: O/Q read-only lifecycle guard for PvP turn switches')
     # Optional captured-login injection, entirely separate from input actions.
     if login_bin is not None:
         current,login_report=opponent.patch_swf(current,login_bin,'keep')
@@ -4057,7 +4205,8 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
         '0':'instant charge and release',
         'login_bin_applied':login_bin is not None,
         'other_swf_tags_preserved':True,'runtime_tested':False,
-        'overlay':overlay_report, 'self_arsenal':q_report, 'turn_order_p':p_report, 'wardrobe':wardrobe_report}
+        'overlay':overlay_report, 'self_arsenal':q_report, 'turn_order_p':p_report,
+        'bag_transition_fix':bag_report, 'wardrobe':wardrobe_report}
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -4067,6 +4216,7 @@ def main(argv=None):
     p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
     p.add_argument('--arsenal-q-only',action='store_true',help='Add or upgrade Q to show the live local battle backpack, including existing P/wardrobe/launcher patches')
     p.add_argument('--turn-order-p-only',action='store_true',help='Add or upgrade the P opponent HP turn-order panel, including the reopen-text fix, on an O/Q-patched SWF')
+    p.add_argument('--arsenal-transition-only',action='store_true',help='Fix O/Q read-only bag opening during PvP turn transitions, preserving other patches')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
     p.add_argument('--report',type=Path,help='Write JSON with hashes and patch outcomes, not credentials')
@@ -4075,9 +4225,9 @@ def main(argv=None):
     try:
         source=args.input.read_bytes()
         packet=args.login_bin.read_bytes() if args.login_bin else None
-        if args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only:
+        if args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only or args.arsenal_transition_only:
             if packet is not None:
-                raise ValueError('--login-bin cannot be used with incremental --wardrobe-only / --arsenal-q-only / --turn-order-p-only')
+                raise ValueError('--login-bin cannot be used with incremental-only flags')
             result=source
             report={'status':'static-pass'}
             if args.wardrobe_only:
@@ -4090,6 +4240,10 @@ def main(argv=None):
                 result,preport=patch_opponent_turn_order_p(result,compression='keep')
                 report={'status':'static-pass','turn_order_p':preport,
                         'previous':report if (args.wardrobe_only or args.arsenal_q_only) else None}
+            if args.arsenal_transition_only:
+                result,bagreport=patch_readonly_bag_lifecycle(result,compression='keep')
+                report={'status':'static-pass','bag_transition_fix':bagreport,
+                        'previous':report if (args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only) else None}
             if args.compression != 'keep':
                 import zlib,struct
                 raw=result if result[:3]==b'FWS' else b'FWS'+result[3:8]+zlib.decompress(result[8:])
