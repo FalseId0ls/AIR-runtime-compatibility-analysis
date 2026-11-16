@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
-"""Apply ArenaGuard Smooth Girder + A/D + instant-fire 0 + arsenal O from an ORIGINAL SWF.
+"""Patch ArenaGuard game SWFs: wardrobe null guard + girder/A-D/0/O controls.
 
 Single-file, Python 3 standard-library only. No intermediate SWFs or patcher
-scripts required. The private-namespace resolution is class-scoped to avoid
-ActionScript ReferenceError #1069 for DesktopGirderCrosshair.rotationAngle.
-Supports two verified stock source layouts:
+scripts required. The wardrobe #1009 fix prevents a hat's battle-only buff
+from registering/removing scene listeners while rendering wardrobe previews.
+The earlier girder patch resolves the correct private namespace for
+DesktopGirderCrosshair.rotationAngle (ReferenceError #1069).
+
+Two original game method layouts are supported for the full set of patches:
   - recovered ArenaGuard mobile SWF (48,575 AVM2 method bodies)
   - desktop Arena Guard v3 base (48,631 AVM2 method bodies)
 
 Usage:
-  python3 arena_patch_all_from_original.py arena-mobile.swf combined.swf
-  python3 arena_patch_all_from_original.py --compatible-variant custom.swf combined.swf
-  python3 arena_patch_all_from_original.py --login-bin message_1.bin arena-mobile.swf combined.swf
+  python3 arena_patch_all_fixed.py --compatible-variant original.swf combined.swf
+  python3 arena_patch_all_fixed.py --wardrobe-only launcher-patched.swf repaired.swf
+  python3 arena_patch_all_fixed.py --login-bin message_1.bin original.swf combined.swf
 
-The optional --login-bin embeds full captured authentication material. Output
-with this option is CREDENTIAL-BEARING; keep it private. Never publish it.
+Use --compatible-variant for other SWF hashes that match the verified game
+method layout. The --wardrobe-only option works on an original or patched SWF
+when the known buff callbacks are present; it does not affect other features.
 
-Static SWF/AVM2 validation is performed. AIR runtime and multiplayer behavior
-have NOT been tested for the 48,575-method recovered-original variant.
+The optional --login-bin embeds authentication material. Output with this
+option is CREDENTIAL-BEARING; keep it private. Never publish it.
+
+SWF/AVM2 integrity is validated statically. AIR and multiplayer gameplay are
+NOT runtime-tested here; verify both wardrobe previews and combat in the game.
 """
 from __future__ import annotations
 import argparse
@@ -2916,6 +2923,141 @@ def _run_stage(engine_source: str, entrypoint: str, data: bytes, compatible=True
         getattr(mod,entrypoint)(infile,outfile,compatible)
         return outfile.read_bytes()
 
+
+# -------- Wardrobe preview / missing battle-scene event guard --------
+# A wardrobe hint builds a temporary Unit and applies its hat buffs without a
+# battle scene. The weapon buff _-9G registers its onPlaced/onCleared callbacks
+# through priority::_-e1c, whose DispatcherEventPair._-X2() ultimately invokes
+# eventDispatcher.addEventListener(...). With Singletons._-t.scene == null this
+# throws ActionScript #1009. Guard ONLY these two buff callbacks: in an actual
+# battle, their original bytecode executes unchanged.
+_WARDROBE_BUFF = ('ru.pragmatix.wormix.objects.buffs.weapons', '_-9G')
+
+def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
+    """Guard two wardrobe-preview buff callbacks; support game-only/overlay SWFs.
+
+    Returns (swf, non-sensitive report). The patch is idempotent and validates
+    that no unrelated AVM2 method or SWF tag is modified. Does not patch the
+    global priority dispatcher or alter event delivery inside real battles.
+    """
+    import struct, zlib
+    engine = _import_engine(_V5_SOURCE, 'wardrobe_abc_engine')
+    if len(source) < 12 or source[:3] not in (b'CWS', b'FWS'):
+        raise ValueError('Wardrobe fix supports only CWS and FWS SWFs')
+    raw = (source if source[:3] == b'FWS' else
+           b'FWS' + source[3:8] + zlib.decompress(source[8:]))
+    if len(raw) != struct.unpack_from('<I', raw, 4)[0]:
+        raise ValueError('Malformed source SWF length')
+    matches = [(a,b,c) for a,b,c,t in engine.tag_entries(raw) if t == 82]
+    target = None
+    for start,ds,end in matches:
+        tag = raw[ds:end]
+        # Avoid fully parsing additional overlay modules unless necessary.
+        if b'DesktopGirderCrosshair' not in tag or b'DispatcherEventPair' not in tag:
+            continue
+        abc_start = tag.find(b'\x00', 4) + 1
+        if abc_start < 5:
+            raise ValueError('Malformed game DoABC name')
+        abc = engine.ABC(tag[abc_start:])
+        if _WARDROBE_BUFF in abc.instances:
+            if target is not None:
+                raise ValueError('Multiple game DoABC blocks contain wardrobe buff')
+            target = (start,ds,end,tag,abc_start,abc)
+    if target is None:
+        raise ValueError('The expected original _-9G wardrobe buff is absent')
+    start,ds,end,tag,abc_start,abc = target
+    pool = abc.pool
+    q_singletons = pool.mnidx('ru.pragmatix.wormix.controller', 'Singletons')
+    q_services = pool.mnidx('', '_-t')
+    q_scene = pool.mnidx('', 'scene')
+    # Confirm that the exact scene object passed to the dispatcher is guarded.
+    scene_access = (b'\x60' + engine.u30(q_singletons) +
+                    b'\x66' + engine.u30(q_services) +
+                    b'\x66' + engine.u30(q_scene))
+    guards = engine.Asm()
+    guards.op('getlex', q_singletons)
+    guards.op('getproperty', q_services)
+    guards.op('iffalse', 'skip_scene')
+    guards.op('getlex', q_singletons)
+    guards.op('getproperty', q_services)
+    guards.op('getproperty', q_scene)
+    guards.op('iftrue', 'run_original')
+    guards.label('skip_scene')
+    guards.op('returnvoid')
+    guards.label('run_original')
+    prefix = guards.bytes()
+    changes = {}
+    already = []
+    for method, listener in (('onPlaced','addListener'),('onCleared','removeListener')):
+        body = abc.body(_WARDROBE_BUFF, method)
+        code = body['code']
+        name = pool.mnidx('', listener)
+        call_tail = b'\x4f' + engine.u30(name) + b'\x03\x47'
+        is_guarded = code.startswith(b'\xd0\x30' + prefix)
+        old_remainder = code[2+len(prefix):] if is_guarded else code[2:]
+        if not code.startswith(b'\xd0\x30') or old_remainder.count(scene_access) != 1 or not code.endswith(call_tail):
+            raise ValueError('Unexpected _-9G.{} layout; refusing unsafe wardrobe fix'.format(method))
+        if is_guarded:
+            already.append(method)
+            continue
+        # Inserting *after* getlocal0/pushscope avoids changing initial scope
+        # depth. All original branch source/target offsets shift equally.
+        # Neither target method contains exception handlers.
+        p = engine.Reader(abc.r.b, body['start'])
+        for _ in range(5): p.u30()
+        code_size = p.u30()
+        p.sl(code_size)
+        if p.u30() != 0:
+            raise ValueError('Unexpected AVM2 exception table in ' + method)
+        revised = code[:2] + prefix + code[2:]
+        abc.setbody(_WARDROBE_BUFF, method, revised, body['locals'], body['maxstack'])
+        changes[method] = (body['method'],code,revised)
+    if changes:
+        tag2 = tag[:abc_start] + abc.output()
+        hdr = struct.pack('<HI', (82 << 6) | 63, len(tag2))
+        updated = raw[:start] + hdr + tag2 + raw[end:]
+        updated = updated[:4] + struct.pack('<I',len(updated)) + updated[8:]
+        # Parsed again from serialized bytes, validating full constant pool,
+        # class traits, and 48k+ AVM2 method bodies.
+        verified = engine.ABC(tag2[abc_start:])
+        if len(verified.bodies) != len(abc.bodies):
+            raise AssertionError('AVM2 method count changed')
+        for mid,orig in abc.bodies.items():
+            after = verified.bodies[mid]['code']
+            if mid in {v[0] for v in changes.values()}:
+                if after != next(v[2] for v in changes.values() if v[0] == mid):
+                    raise AssertionError('Wardrobe method serialization mismatch')
+            elif after != orig['code']:
+                raise AssertionError('Unrelated method body changed: {}'.format(mid))
+        if raw[:4] != updated[:4] or raw[8:start] != updated[8:start] or raw[end:] != updated[start+len(hdr)+len(tag2):]:
+            raise AssertionError('Unrelated SWF tags changed')
+    else:
+        updated = raw
+    original_sig = source[:3].decode('ascii').lower()
+    chosen = original_sig if compression == 'keep' else compression
+    if chosen == 'cws':
+        result = b'CWS' + updated[3:8] + zlib.compress(updated[8:],9)
+    elif chosen == 'fws':
+        result = bytes(updated)
+    else:
+        raise ValueError('Unknown SWF compression: ' + str(chosen))
+    # Uncompressed bytes are reproducible even if zlib changes its output.
+    decoded = (result if result[:3] == b'FWS' else
+               b'FWS'+result[3:8]+zlib.decompress(result[8:]))
+    if decoded != updated:
+        raise AssertionError('Wardrobe patch SWF recompression failed')
+    return result, {'status':'static-pass',
+                    'source_sha256': _sha(source), 'output_sha256': _sha(result),
+                    'output_bytes':len(result),
+                    'changed_methods': sorted(changes),
+                    'already_guarded_methods': sorted(already),
+                    'buff_class': 'ru.pragmatix.wormix.objects.buffs.weapons::_-9G',
+                    'reason':'wardrobe hint hat buff lacks active battle scene',
+                    'battle_listeners_untouched_when_scene_present':True,
+                    'unrelated_methods_preserved':True,
+                    'non_abc_tags_preserved':True,
+                    'runtime_tested':False}
+
 def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compression='keep'):
     size, hashes = _inspect(source)
     profile = None
@@ -2931,9 +3073,12 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     if b'__continuousGirderLastTick' in source:
         raise ValueError('Smooth-girder patch already appears present. Supply the original SWF.')
     print('Input profile:', profile, '(AVM2 methods:',size,')')
+    # Stage 0: wardrobe preview may create hats with battle-only buff listeners.
+    current,wardrobe_report=patch_wardrobe_scene_guards(source)
+    print('PASS: wardrobe / missing battle scene null guards')
     # Stage 1: 103.5 degrees/s smooth-arrow rotation; Shift = 18 degrees/s.
     v5src=_replace_fingerprints(_V5_SOURCE,_V5_BASE,baseline['control'])
-    current=_run_stage(v5src,'build',source)
+    current=_run_stage(v5src,'build',current)
     n,stagehash=_inspect(current)
     if n!=size:raise ValueError('Method count changed after smooth-girder stage')
     print('PASS: smooth girder')
@@ -2999,13 +3144,14 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
         'O':'read-only opponent arsenal', '0':'instant charge and release',
         'login_bin_applied':login_bin is not None,
         'other_swf_tags_preserved':True,'runtime_tested':False,
-        'overlay':overlay_report}
+        'overlay':overlay_report, 'wardrobe':wardrobe_report}
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('input',type=Path,help='Original recovered wormix-mobile.swf')
     p.add_argument('output',type=Path,help='New combined game SWF')
     p.add_argument('--compatible-variant',action='store_true',help='Allow unrelated changes when original control method fingerprints still match')
+    p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
     p.add_argument('--report',type=Path,help='Write JSON with hashes and patch outcomes, not credentials')
@@ -3014,8 +3160,13 @@ def main(argv=None):
     try:
         source=args.input.read_bytes()
         packet=args.login_bin.read_bytes() if args.login_bin else None
-        result,report=patch_all(source,compatible_variant=args.compatible_variant,
-                                login_bin=packet,compression=args.compression)
+        if args.wardrobe_only:
+            if packet is not None:
+                raise ValueError('--login-bin is not applicable with --wardrobe-only')
+            result,report=patch_wardrobe_scene_guards(source,compression=args.compression)
+        else:
+            result,report=patch_all(source,compatible_variant=args.compatible_variant,
+                                    login_bin=packet,compression=args.compression)
         args.output.parent.mkdir(parents=True,exist_ok=True)
         args.output.write_bytes(result)
         if args.report:
