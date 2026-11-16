@@ -2921,9 +2921,11 @@ def _run_stage(engine_source: str, entrypoint: str, data: bytes, compatible=True
 # Wardrobe hints create temporary Units without an active battle scene. Their
 # hat/weapon buff and artifact buff register scene listeners in onPlaced and
 # remove them in onCleared, which otherwise reaches DispatcherEventPair._-X2
-# with a null dispatcher (ActionScript TypeError #1009). Guard only these two
-# tiny listener-only methods in each class; original behavior remains intact
-# whenever Singletons._-t.scene is available.
+# with a null dispatcher (ActionScript TypeError #1009). Guard their tiny
+# listener-only methods. The base buff _-O17 also installs an onNextTurn
+# listener in place(), and removes it in clear(). Guard those two operations
+# without skipping their superclass setup/cleanup, and preserve normal battle
+# behavior whenever Singletons._-t.scene is available.
 _WARDROBE_BUFFS = (
     ('ru.pragmatix.wormix.objects.buffs.weapons', '_-9G'),
     ('ru.pragmatix.wormix.objects.buffs.buff', '_-I1A'),
@@ -2932,9 +2934,9 @@ _WARDROBE_BUFFS = (
 def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
     """Guard the wardrobe hat and artifact buffs, preserving unrelated bytes.
 
-    Works on original SWFs, on existing launcher/control-patched SWFs, and on
-    SWFs already carrying an earlier hat-only wardrobe fix. Each guard is
-    idempotent. Refuses unfamiliar buff methods rather than overwriting them.
+    Works on original SWFs, existing launcher/control-patched SWFs, and SWFs
+    carrying earlier hat and artifact fixes. Each guard is idempotent. Refuses
+    unfamiliar methods rather than overwriting them.
     """
     import struct, zlib, hashlib
     engine = _import_engine(_V5_SOURCE, 'wardrobe_abc_engine')
@@ -3019,6 +3021,98 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
             revised = code[:2] + prefix + code[2:]
             abc.setbody(cls, method, revised, body['locals'], body['maxstack'])
             changes[body['method']] = (label, revised)
+    # The common timed buff _-O17 registers its onNextTurn listener directly
+    # in place(), after calling super.place(unit). Wardrobe preview objects do
+    # not have a battle scene, so it throws in DispatcherEventPair._-X2().
+    # clear() must likewise skip the scene listener removal, but MUST still
+    # call super.clear(). We modify only those two entry/cleanup methods.
+    common_buff = ('ru.pragmatix.wormix.objects.buffs', '_-O17')
+    if common_buff not in abc.instances:
+        raise ValueError('Missing timed buff class: '+repr(common_buff))
+    # The original obfuscated methods, verified from the recovered mobile
+    # build. Methods in other source builds must match before we touch them.
+    known_base_codes = {
+        'place': bytes.fromhex(
+            'd0 30 d0 40 bf ba 02 29 10 06 00 00 b0 af b3 d1 '
+            '57 d0 d1 4e ba 02 01 60 b1 01 60 0e 66 19 66 2a '
+            '60 32 66 9f 07 d0 66 ff 37 4f 96 02 03 47'),
+        'clear': bytes.fromhex(
+            'd0 30 60 81 14 40 c0 ba 02 29 10 06 00 00 1c ab '
+            '07 d7 a1 87 11 1b 00 00 60 b1 01 60 0e 66 19 66 '
+            '2a 60 32 66 9f 07 d0 66 ff 37 4f 98 02 03 d0 4e '
+            '97 01 00 47'),
+    }
+    q_add = pool.mnidx('', 'addListener')
+    q_remove = pool.mnidx('', 'removeListener')
+    # Ensure the listener calls are exactly where expected, and no exception
+    # table/branch boundary gets silently displaced by the new bytecode.
+    place_original = known_base_codes['place']
+    clear_original = known_base_codes['clear']
+    if (place_original[26:32] != scene_access or
+            clear_original[27:33] != scene_access or
+            place_original[-5:] != b'\x4f'+engine.u30(q_add)+b'\x03\x47' or
+            clear_original[42:46] != b'\x4f'+engine.u30(q_remove)+b'\x03' or
+            clear_original[46:] != b'\xd0\x4e\x97\x01\x00\x47'):
+        raise ValueError('Timed buff AVM2 method layout does not match known build')
+
+    scene_check = engine.Asm()
+    scene_check.op('getlex', q_singletons)
+    scene_check.op('getproperty', q_services)
+    scene_check.op('iffalse', 'no_scene')
+    scene_check.op('getlex', q_singletons)
+    scene_check.op('getproperty', q_services)
+    scene_check.op('getproperty', q_scene)
+    scene_check.op('iftrue', 'run_listener')
+    scene_check.label('no_scene')
+    scene_check.op('returnvoid')
+    scene_check.label('run_listener')
+    place_guard = scene_check.bytes()
+    updated_place = place_original[:23] + place_guard + place_original[23:]
+
+    clear_guard = engine.Asm()
+    clear_guard.op('getlex', q_singletons)
+    clear_guard.op('getproperty', q_services)
+    clear_guard.op('iffalse', 'skip_listener')
+    clear_guard.op('getlex', q_singletons)
+    clear_guard.op('getproperty', q_services)
+    clear_guard.op('getproperty', q_scene)
+    clear_guard.op('iftrue', 'run_listener')
+    clear_guard.label('skip_listener')
+    clear_guard.op('jump', 'super_cleanup')
+    clear_guard.label('run_listener')
+    clear_guard.b.extend(clear_original[24:46])
+    clear_guard.label('super_cleanup')
+    clear_guard.b.extend(clear_original[46:])
+    clear_section = clear_guard.bytes()
+    updated_clear = bytearray(clear_original[:24] + clear_section)
+    # clear() has an existing obfuscator branch at offset 20, targeting its
+    # original returnvoid at offset 51. Relocate exactly that one branch over
+    # the inserted scene guard. Its earlier jump at 10 ends before insertion.
+    if clear_original[20] != 0x11 or clear_original[10:14] != b'\x10\x06\x00\x00':
+        raise ValueError('Unexpected timed buff clear() branch layout')
+    old_jump = int.from_bytes(clear_original[21:24], 'little', signed=True)
+    increase = len(updated_clear) - len(clear_original)
+    new_jump = old_jump + increase
+    if not -(1<<23) <= new_jump < (1<<23):
+        raise ValueError('AVM2 branch displacement out of range')
+    updated_clear[21:24] = (new_jump & 0xffffff).to_bytes(3,'little')
+    updated_clear = bytes(updated_clear)
+
+    for method,expected_new in (('place',updated_place),('clear',updated_clear)):
+        body = abc.body(common_buff, method)
+        label = common_buff[1]+'.'+method
+        if body['code'] == expected_new:
+            already.append(label)
+            continue
+        if body['code'] != known_base_codes[method]:
+            raise ValueError('Unexpected '+label+' bytecode; refusing unsafe wardrobe fix')
+        rd=engine.Reader(abc.r.b,body['start'])
+        for _ in range(5):rd.u30()
+        rd.sl(rd.u30())
+        if rd.u30()!=0:
+            raise ValueError('Unexpected AVM2 exception table in '+label)
+        abc.setbody(common_buff,method,expected_new,body['locals'],body['maxstack'])
+        changes[body['method']] = (label,expected_new)
     if changes:
         tag2 = tag[:abc_start] + abc.output()
         hdr = struct.pack('<HI', (82 << 6) | 63, len(tag2))
@@ -3055,8 +3149,8 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
     return result, {'status':'static-pass',
                     'changed_methods': sorted(v[0] for v in changes.values()),
                     'already_guarded_methods': sorted(already),
-                    'buff_classes': ['::'.join(cls) for cls in _WARDROBE_BUFFS],
-                    'reason':'wardrobe hat and artifact preview have no active battle scene',
+                    'buff_classes': ['::'.join(cls) for cls in _WARDROBE_BUFFS + (('ru.pragmatix.wormix.objects.buffs','_-O17'),)],
+                    'reason':'wardrobe hat, artifact, and timed buff previews have no active battle scene',
                     'battle_listeners_untouched_when_scene_present': True,
                     'unrelated_methods_preserved': True,
                     'non_abc_tags_preserved': True,
@@ -3082,7 +3176,7 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     print('Input profile:', profile, '(AVM2 methods:',size,')')
     # Stage 0: wardrobe previews can create hats and artifacts with battle-only buff listeners.
     current,wardrobe_report=patch_wardrobe_scene_guards(source)
-    print('PASS: wardrobe / missing battle scene null guards')
+    print('PASS: wardrobe hat/artifact/timed buff null-scene guards')
     # Stage 1: 103.5 degrees/s smooth-arrow rotation; Shift = 18 degrees/s.
     v5src=_replace_fingerprints(_V5_SOURCE,_V5_BASE,baseline['control'])
     current=_run_stage(v5src,'build',current)
