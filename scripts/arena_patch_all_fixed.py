@@ -3161,13 +3161,13 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
 
 # --- Self-arsenal Q overlay: shared native icon grid; native Q on own turn ---
 # Invoked after the existing v8 opponent overlay is installed.
-def _build_dual_arsenal_abc(e, *, legacy_local_profile=False):
-    """Read-only O/Q overlay; legacy option reproduces v9 for safe upgrades.
+def _build_dual_arsenal_abc(e, *, legacy_local_profile=False, use_captured_local=True):
+    """Read-only O/Q overlay; legacy parameters reproduce v9/v10 exactly.
 
-    The local Application.userProfile holds persistent account data; in a live
-    PvP match the authoritative battle backpack belongs to the player's
-    game-master squad profile.  Never fall back to a persistent inventory on
-    an opponent turn: that renders a misleading empty bag.
+    Use the PvP controller's captured UserProfile vector for BOTH the local
+    and opponent inventories. The active game master's local team pointer
+    can be missing while ownership is handed to the other player. Returning
+    early in that case made the Q key appear completely unresponsive.
     """
     b=e.Builder(); q=b.q
     Q={
@@ -3199,7 +3199,7 @@ def _build_dual_arsenal_abc(e, *, legacy_local_profile=False):
       'services':q('','_-t'), 'gameMaster':q('','gameMaster'),
       'localTurn':q('ru.pragmatix.wormix.game:IGameMaster','localTurn'),
     }
-    if not legacy_local_profile:
+    if not legacy_local_profile and not use_captured_local:
         Q['getPlayerTeam']=q('ru.pragmatix.wormix.game:IGameMaster','getPlayerTeam')
         Q['getOwnerProfile']=q('','getOwnerProfile')
     arridx=b.runtime();dim=b.uint(0x0b1020);opacity=b.dbl(0.70)
@@ -3287,24 +3287,21 @@ def _build_dual_arsenal_abc(e, *, legacy_local_profile=False):
     a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);a.op(0x46,Q['getId'],0);sl(a,10)
     a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreen']);sl(a,11)
     gl(a,11);a.br(0x12,'result')
-    gl(a,13);a.op(0x24,81);a.br(0x14,'opponent')
-    # The persistent Application.userProfile is NOT necessarily the profile
-    # used by the PvP battle: its battleBackpack is commonly empty.  Follow
-    # the game master's local player squad to obtain the live owner profile,
-    # then render its getBattleBackpack(), exactly as the native battle bag
-    # controller does.  The branch is visual-only; never changes a weapon.
-    if legacy_local_profile:
-        a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);sl(a,4)
-    else:
-        a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);sl(a,15)
-        gl(a,15);a.br(0x12,'result')
-        gl(a,15);a.op(0x66,Q['gameMaster']);sl(a,15)
-        gl(a,15);a.br(0x12,'result')
-        gl(a,15);a.op(0x46,Q['getPlayerTeam'],0);sl(a,15)
-        gl(a,15);a.br(0x12,'result')
-        gl(a,15);a.op(0x46,Q['getOwnerProfile'],0);sl(a,4)
-        gl(a,4);a.br(0x12,'result')
-    a.br(0x10,'build_grid')
+    if legacy_local_profile or not use_captured_local:
+        # Recreate v9/v10 exactly for binary fingerprinted upgrades.
+        gl(a,13);a.op(0x24,81);a.br(0x14,'opponent')
+        if legacy_local_profile:
+            a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);sl(a,4)
+        else:
+            a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);sl(a,15)
+            gl(a,15);a.br(0x12,'result')
+            gl(a,15);a.op(0x66,Q['gameMaster']);sl(a,15)
+            gl(a,15);a.br(0x12,'result')
+            gl(a,15);a.op(0x46,Q['getPlayerTeam'],0);sl(a,15)
+            gl(a,15);a.br(0x12,'result')
+            gl(a,15);a.op(0x46,Q['getOwnerProfile'],0);sl(a,4)
+            gl(a,4);a.br(0x12,'result')
+        a.br(0x10,'build_grid')
     a.mark('opponent')
     propmod(a,'profiles');a.br(0x12,'result')
     propmod(a,'profiles');sl(a,2)
@@ -3313,8 +3310,17 @@ def _build_dual_arsenal_abc(e, *, legacy_local_profile=False):
     a.mark('ploop',back=True)
     gl(a,2);gl(a,3);a.op(0x66,arridx);sl(a,4)
     gl(a,4);a.br(0x12,'pnext')
-    gl(a,4);a.op(0x46,Q['getId'],0);gl(a,10);a.br(0x13,'pnext')
-    # Found opponent; no inventory data is transmitted or modified.
+    if use_captured_local and not legacy_local_profile:
+        # Q: same local ID; O: different ID. Both are already populated PvP
+        # profiles captured from the existing updateProfiles handler.
+        gl(a,13);a.op(0x24,81);a.br(0x13,'check_local')
+        gl(a,4);a.op(0x46,Q['getId'],0);gl(a,10);a.br(0x13,'pnext')
+        a.br(0x10,'build_grid')
+        a.mark('check_local')
+        gl(a,4);a.op(0x46,Q['getId'],0);gl(a,10);a.br(0x14,'pnext')
+    else:
+        gl(a,4);a.op(0x46,Q['getId'],0);gl(a,10);a.br(0x13,'pnext')
+    # Found the selected profile; never change or transmit its weapon data.
     a.br(0x10,'build_grid')
     a.mark('pnext');a.op(0xc2,3)
     a.mark('pguard');gl(a,3);gl(a,2);a.op(0x66,Q['length']);a.br(0x15,'ploop')
@@ -3392,7 +3398,7 @@ def _build_dual_arsenal_abc(e, *, legacy_local_profile=False):
     assert parsed.mname(parsed.instances[0]['name'])==e.MOD_CLASS
     assert parsed.methods[4]['return_type']==Q['Boolean'] and parsed.methods[5]['return_type']==Q['Boolean']
     assert all(parsed.bodies[m]['code']==codes[m][0] for m in range(7))
-    return out,{'class':e.MOD_CLASS,'version':(9 if legacy_local_profile else 10),'keys':{'O':'read-only opponent','Q_opponent_turn':'read-only local battle squad','Q_own_turn':'native selectable'},'mod_methods':7}
+    return out,{'class':e.MOD_CLASS,'version':(9 if legacy_local_profile else 12 if use_captured_local else 10),'keys':{'O':'read-only opponent','Q_opponent_turn':'read-only captured local PvP profile','Q_own_turn':'native selectable'},'mod_methods':7}
 
 
 
@@ -3540,10 +3546,10 @@ def patch_readonly_bag_lifecycle(swf:bytes,compression='keep',engine=None):
 
 
 def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
-    """Upgrade native v8 O overlay to v9 O/Q, including existing launcher SWFs.
+    """Install/upgrade O/Q overlay, retaining launcher and P hooks.
 
-    Require exact known v8 class bytecode or our own v9; only the two keyboard
-    methods and the single dedicated overlay DoABC may change.
+    Accept verified v8/v9/v10/v12 overlays. v10-to-v12 changes only the
+    dedicated overlay DoABC and preserves keyboard, native bag, and other code.
     """
     if engine is None:
         engine=_import_engine(_OPPONENT_SOURCE,'arena_opponent_arsenal_q')
@@ -3551,7 +3557,8 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
     tags=list(engine.swf_tag_records(raw))
     old_overlay,_=engine.build_mod_abc()
     new_overlay,new_details=_build_dual_arsenal_abc(engine)
-    previous_overlay,_=_build_dual_arsenal_abc(engine,legacy_local_profile=True)
+    previous_overlay_v10,_=_build_dual_arsenal_abc(engine,use_captured_local=False)
+    previous_overlay_v9,_=_build_dual_arsenal_abc(engine,legacy_local_profile=True)
     game=[];overlays=[]
     for kind,start,ds,end in tags:
         if kind!=82:continue
@@ -3564,11 +3571,13 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
         raise ValueError('Expected one existing O arsenal overlay and one game keyboard ABC')
     os,oe,oprefix,oldabc=overlays[0]
     if oldabc == new_overlay:
-        version='already-v10'
-    elif oldabc == previous_overlay:
-        version='v9-to-v10'
+        version='already-v12'
+    elif oldabc == previous_overlay_v10:
+        version='v10-to-v12'
+    elif oldabc == previous_overlay_v9:
+        version='v9-to-v12'
     elif oldabc == old_overlay:
-        version='v8-to-v10'
+        version='v8-to-v12'
     else:
         raise ValueError('Unexpected installed O/Q overlay variant; refusing unsafe Q upgrade')
     gs,ge,gprefix,gabc=game[0]
@@ -3613,9 +3622,9 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
             updated=prefix+newcall+code[len(oldcall):]
             replacement[mid]=engine.encode_body(a,mid,updated)
             changed.append(name)
-    if version in ('already-v10','v9-to-v10') and changed:
+    if version in ('already-v12','v10-to-v12','v9-to-v12') and changed:
         raise ValueError('Detected partially upgraded Q arsenal hooks; refusing mixed version')
-    if version=='v8-to-v10' and not changed:
+    if version=='v8-to-v12' and not changed:
         raise ValueError('Detected partially upgraded Q overlay; refusing mixed version')
     mods=[]
     if replacement:
@@ -3629,7 +3638,7 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
                 raise AssertionError('Game ABC method preservation failed: '+str(mid))
         assert verified.instances==a.instances and verified.classes==a.classes and verified.scripts==a.scripts
         mods.append((gs,ge,engine.swf_tag(82,gprefix+updated)))
-    if version!='already-v10':
+    if version!='already-v12':
         mods.append((os,oe,engine.swf_tag(82,oprefix+new_overlay)))
     rewritten=bytearray(raw)
     for start,end,payload in sorted(mods,reverse=True):
@@ -3655,7 +3664,7 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
             if abc!=new_overlay:raise AssertionError('Q overlay verification failed')
     if mod_count!=1:raise AssertionError('Unexpected Q overlay count')
     import hashlib
-    return out,{'status':'static-pass','version':'dual-O-Q-v10',
+    return out,{'status':'static-pass','version':'dual-O-Q-v12',
                 'upgrade':version,'changed_game_methods':changed,'overlay_mod_abc':new_details,
                 'Q':'self arsenal read-only on opponent turn, native selection on own turn',
                 'O':'opponent arsenal read-only',
@@ -4214,7 +4223,7 @@ def main(argv=None):
     p.add_argument('output',type=Path,help='New combined game SWF')
     p.add_argument('--compatible-variant',action='store_true',help='Allow unrelated changes when original control method fingerprints still match')
     p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
-    p.add_argument('--arsenal-q-only',action='store_true',help='Add or upgrade Q to show the live local battle backpack, including existing P/wardrobe/launcher patches')
+    p.add_argument('--arsenal-q-only',action='store_true',help='Upgrade Q to use the captured local PvP profile, preserving existing O/P/wardrobe/launcher patches')
     p.add_argument('--turn-order-p-only',action='store_true',help='Add or upgrade the P opponent HP turn-order panel, including the reopen-text fix, on an O/Q-patched SWF')
     p.add_argument('--arsenal-transition-only',action='store_true',help='Fix O/Q read-only bag opening during PvP turn transitions, preserving other patches')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
