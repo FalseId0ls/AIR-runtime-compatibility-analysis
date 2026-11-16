@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply ArenaGuard Smooth Girder + A/D + 0 fire + O opponent and Q self arsenal.
+"""Apply ArenaGuard Smooth Girder + A/D + 0 fire + O opponent and Q self arsenal (v10).
 
 Single-file, Python 3 standard-library only. No intermediate SWFs or patcher
 scripts required. The private-namespace resolution is class-scoped to avoid
@@ -3161,7 +3161,14 @@ def patch_wardrobe_scene_guards(source: bytes, compression: str = 'keep'):
 
 # --- Self-arsenal Q overlay: shared native icon grid; native Q on own turn ---
 # Invoked after the existing v8 opponent overlay is installed.
-def _build_dual_arsenal_abc(e):
+def _build_dual_arsenal_abc(e, *, legacy_local_profile=False):
+    """Read-only O/Q overlay; legacy option reproduces v9 for safe upgrades.
+
+    The local Application.userProfile holds persistent account data; in a live
+    PvP match the authoritative battle backpack belongs to the player's
+    game-master squad profile.  Never fall back to a persistent inventory on
+    an opponent turn: that renders a misleading empty bag.
+    """
     b=e.Builder(); q=b.q
     Q={
       'Object':q('','Object'), 'Void':q('','void'), 'Boolean':q('','Boolean'), 'int':q('','int'),
@@ -3192,6 +3199,9 @@ def _build_dual_arsenal_abc(e):
       'services':q('','_-t'), 'gameMaster':q('','gameMaster'),
       'localTurn':q('ru.pragmatix.wormix.game:IGameMaster','localTurn'),
     }
+    if not legacy_local_profile:
+        Q['getPlayerTeam']=q('ru.pragmatix.wormix.game:IGameMaster','getPlayerTeam')
+        Q['getOwnerProfile']=q('','getOwnerProfile')
     arridx=b.runtime();dim=b.uint(0x0b1020);opacity=b.dbl(0.70)
     def gl(a,n): e.get(a,n)
     def sl(a,n): e.put(a,n)
@@ -3278,8 +3288,22 @@ def _build_dual_arsenal_abc(e):
     a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreen']);sl(a,11)
     gl(a,11);a.br(0x12,'result')
     gl(a,13);a.op(0x24,81);a.br(0x14,'opponent')
-    # For read-only Q, always show LOCAL user profile, not the opponent vector.
-    a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);sl(a,4)
+    # The persistent Application.userProfile is NOT necessarily the profile
+    # used by the PvP battle: its battleBackpack is commonly empty.  Follow
+    # the game master's local player squad to obtain the live owner profile,
+    # then render its getBattleBackpack(), exactly as the native battle bag
+    # controller does.  The branch is visual-only; never changes a weapon.
+    if legacy_local_profile:
+        a.op(0x60,Q['Application']);a.op(0x66,Q['userProfile']);sl(a,4)
+    else:
+        a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);sl(a,15)
+        gl(a,15);a.br(0x12,'result')
+        gl(a,15);a.op(0x66,Q['gameMaster']);sl(a,15)
+        gl(a,15);a.br(0x12,'result')
+        gl(a,15);a.op(0x46,Q['getPlayerTeam'],0);sl(a,15)
+        gl(a,15);a.br(0x12,'result')
+        gl(a,15);a.op(0x46,Q['getOwnerProfile'],0);sl(a,4)
+        gl(a,4);a.br(0x12,'result')
     a.br(0x10,'build_grid')
     a.mark('opponent')
     propmod(a,'profiles');a.br(0x12,'result')
@@ -3368,7 +3392,7 @@ def _build_dual_arsenal_abc(e):
     assert parsed.mname(parsed.instances[0]['name'])==e.MOD_CLASS
     assert parsed.methods[4]['return_type']==Q['Boolean'] and parsed.methods[5]['return_type']==Q['Boolean']
     assert all(parsed.bodies[m]['code']==codes[m][0] for m in range(7))
-    return out,{'class':e.MOD_CLASS,'version':9,'keys':{'O':'read-only opponent','Q_opponent_turn':'read-only self','Q_own_turn':'native selectable'},'mod_methods':7}
+    return out,{'class':e.MOD_CLASS,'version':(9 if legacy_local_profile else 10),'keys':{'O':'read-only opponent','Q_opponent_turn':'read-only local battle squad','Q_own_turn':'native selectable'},'mod_methods':7}
 
 
 def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
@@ -3383,6 +3407,7 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
     tags=list(engine.swf_tag_records(raw))
     old_overlay,_=engine.build_mod_abc()
     new_overlay,new_details=_build_dual_arsenal_abc(engine)
+    previous_overlay,_=_build_dual_arsenal_abc(engine,legacy_local_profile=True)
     game=[];overlays=[]
     for kind,start,ds,end in tags:
         if kind!=82:continue
@@ -3395,11 +3420,13 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
         raise ValueError('Expected one existing O arsenal overlay and one game keyboard ABC')
     os,oe,oprefix,oldabc=overlays[0]
     if oldabc == new_overlay:
-        version='already-v9'
+        version='already-v10'
+    elif oldabc == previous_overlay:
+        version='v9-to-v10'
     elif oldabc == old_overlay:
-        version='v8-to-v9'
+        version='v8-to-v10'
     else:
-        raise ValueError('Unexpected installed O overlay variant; refusing unsafe Q upgrade')
+        raise ValueError('Unexpected installed O/Q overlay variant; refusing unsafe Q upgrade')
     gs,ge,gprefix,gabc=game[0]
     a=engine.ABC(gabc)
     qclasses=a.find_multiname('OpponentArsenal','wormixmod')
@@ -3420,21 +3447,31 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
         body=a.bodies[mid]
         if body['exceptions']:
             raise ValueError('Keyboard hook method contains exception ranges')
+        # P was installed *in front of* the O/Q keyboard hook. Treat its
+        # verified interception prefix as opaque and preserve it byte-for-byte.
+        prefix=b''
+        pclasses=a.find_multiname('OpponentTurnOrder','wormixmod')
+        if len(pclasses)==1:
+            for qmethod in qmethods:
+                pc=(b'\x60'+engine.vu(pclasses[0])+b'\xd1\x46'+
+                    engine.vu(qmethod)+b'\x01\x12\x01\x00\x00\x47')
+                if body['code'].startswith(pc):prefix=pc;break
+        code=body['code'][len(prefix):]
         matches=[]
         for qmethod in qmethods:
             oldcall=mk_call(qmethod,False);newcall=mk_call(qmethod,True)
-            if body['code'].startswith(oldcall):matches.append(('old',oldcall,newcall))
-            if body['code'].startswith(newcall):matches.append(('new',oldcall,newcall))
+            if code.startswith(oldcall):matches.append(('old',oldcall,newcall))
+            if code.startswith(newcall):matches.append(('new',oldcall,newcall))
         if len(matches)!=1:
             raise ValueError('Unknown or ambiguous existing '+name+' arsenal hook')
         state,oldcall,newcall=matches[0]
         if state=='old':
-            updated=newcall+body['code'][len(oldcall):]
+            updated=prefix+newcall+code[len(oldcall):]
             replacement[mid]=engine.encode_body(a,mid,updated)
             changed.append(name)
-    if version=='already-v9' and changed:
+    if version in ('already-v10','v9-to-v10') and changed:
         raise ValueError('Detected partially upgraded Q arsenal hooks; refusing mixed version')
-    if version=='v8-to-v9' and not changed:
+    if version=='v8-to-v10' and not changed:
         raise ValueError('Detected partially upgraded Q overlay; refusing mixed version')
     mods=[]
     if replacement:
@@ -3448,7 +3485,7 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
                 raise AssertionError('Game ABC method preservation failed: '+str(mid))
         assert verified.instances==a.instances and verified.classes==a.classes and verified.scripts==a.scripts
         mods.append((gs,ge,engine.swf_tag(82,gprefix+updated)))
-    if version=='v8-to-v9':
+    if version!='already-v10':
         mods.append((os,oe,engine.swf_tag(82,oprefix+new_overlay)))
     rewritten=bytearray(raw)
     for start,end,payload in sorted(mods,reverse=True):
@@ -3474,7 +3511,7 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
             if abc!=new_overlay:raise AssertionError('Q overlay verification failed')
     if mod_count!=1:raise AssertionError('Unexpected Q overlay count')
     import hashlib
-    return out,{'status':'static-pass','version':'dual-O-Q-v9',
+    return out,{'status':'static-pass','version':'dual-O-Q-v10',
                 'upgrade':version,'changed_game_methods':changed,'overlay_mod_abc':new_details,
                 'Q':'self arsenal read-only on opponent turn, native selection on own turn',
                 'O':'opponent arsenal read-only',
@@ -3795,7 +3832,7 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
     if len(games)!=1 or len(oldmod)!=1 or len(extra)>1:
         raise ValueError('P patch requires exactly one game ABC and existing O/Q opponent arsenal overlay')
     if not extra and not oldmod[0][3]==_build_dual_arsenal_abc(engine)[0]:
-        raise ValueError('P patch requires installed v9 Q/O overlay. Apply --arsenal-q-only first.')
+        raise ValueError('P patch requires installed v10 Q/O overlay. Apply --arsenal-q-only first.')
     if extra and extra[0][3] not in (wanted,previous):
         raise ValueError('Existing P overlay differs from verified v1/v2 implementations; no overwrite')
     gs,ge,gprefix,gabc=games[0]
@@ -4028,7 +4065,7 @@ def main(argv=None):
     p.add_argument('output',type=Path,help='New combined game SWF')
     p.add_argument('--compatible-variant',action='store_true',help='Allow unrelated changes when original control method fingerprints still match')
     p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
-    p.add_argument('--arsenal-q-only',action='store_true',help='Upgrade an already O-arsenal-patched SWF to Q self-arsenal mode without reapplying existing patches')
+    p.add_argument('--arsenal-q-only',action='store_true',help='Add or upgrade Q to show the live local battle backpack, including existing P/wardrobe/launcher patches')
     p.add_argument('--turn-order-p-only',action='store_true',help='Add or upgrade the P opponent HP turn-order panel, including the reopen-text fix, on an O/Q-patched SWF')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
