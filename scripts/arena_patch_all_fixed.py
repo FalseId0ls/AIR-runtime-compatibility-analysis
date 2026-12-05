@@ -3895,11 +3895,11 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False, use_predictor
     # identity; object references are used internally to survive damage.
     if use_predictor:
         a.op(0x60,Q['Predictor']);a.op(0x66,Q['warning']);a.br(0x12,'normal_header')
-        pstr(a,'ENEMY ORDER [P]  ENGINE EDGE\\n');sl(a,10);a.br(0x10,'header_done')
-        a.mark('normal_header');pstr(a,'ENEMY ORDER [P]  TAP=OUT/UNDO\\n');sl(a,10)
+        pstr(a,'ENEMY ORDER [P]  ENGINE EDGE\n');sl(a,10);a.br(0x10,'header_done')
+        a.mark('normal_header');pstr(a,'ENEMY ORDER [P]  TAP=FAINT/UNDO\n');sl(a,10)
         a.mark('header_done')
     else:
-        pstr(a,'ENEMY ORDER  [P]\\n');sl(a,10)
+        pstr(a,'ENEMY ORDER  [P]\n');sl(a,10)
     a.op(0x24,0);sl(a,3)
     a.op(0x24,0);sl(a,11)
     a.br(0x10,'text_guard')
@@ -3947,8 +3947,8 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False, use_predictor
         prop(a,'highlight');gl(a,11);a.op(0x24,18);a.op(0xa2)
         a.op(0x24,26);a.op(0xa0);a.op(0x61,Q['y'])
         prop(a,'highlight');a.op(0x26);a.op(0x61,Q['visible'])
-        a.mark('no_next_suffix');pstr(a,'\n');a.op(0xa0)
-    pstr(a,'\\n');a.op(0xa0)
+        a.mark('no_next_suffix')
+    pstr(a,'\n');a.op(0xa0)
     sl(a,10)
     a.op(0xc2,11)
     a.mark('text_next');a.op(0xc2,3)
