@@ -1,9 +1,10 @@
-name: P menu static validation
+name: Unified patcher static validation
 
 on:
   push:
     branches:
       - feat/p-menu-exact-turn-prediction
+      - fix/arena-girder-rotation-angle-1069
   pull_request:
   workflow_dispatch:
 
@@ -18,18 +19,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Compile patcher and helper
-        run: |
-          python -m py_compile \
-            scripts/arena_patch_all_fixed.py \
-            scripts/p_menu_exact.py \
-            scripts/test_p_menu_exact.py
-      - name: Build and parse P v3 DoABC blocks
+      - name: Compile unified patcher
+        run: python -m py_compile scripts/arena_patch_all_fixed.py scripts/test_p_menu_exact.py
+      - name: Test P v3 generation, insertion and reapplication
         run: python scripts/test_p_menu_exact.py
-      - name: Package patcher sources for external SWF verification
+      - name: Verify standalone CLI outside repository
+        run: |
+          cp scripts/arena_patch_all_fixed.py /tmp/arena_patch_all_fixed.py
+          cd /tmp
+          python arena_patch_all_fixed.py --help
+      - name: Package single-file patcher
         uses: actions/upload-artifact@v4
         with:
-          name: p-menu-source
-          path: |
-            scripts/arena_patch_all_fixed.py
-            scripts/p_menu_exact.py
+          name: arena-unified-patcher
+          path: scripts/arena_patch_all_fixed.py
