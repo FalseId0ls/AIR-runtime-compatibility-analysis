@@ -1,7 +1,7 @@
 """Build the exact-game turn-order predictor DoABC used by the P overlay.
 
 The predictor temporarily applies the same end-of-turn unit filtering that
-GameMaster.finalizeTurn performs, then calls the game's own SquadManager._-m1v
+GameMaster.finalizeTurn performs, then calls the game's own TeamManager._-m1v
 method. It snapshots and restores every cursor and unit vector it touches.
 """
 
@@ -397,6 +397,6 @@ def build_predictor_abc(e):
         output+=e.vu(0)
     result=bytes(output)
     return result,{'class':'wormixmod::OpponentTurnOrderPredictor',
-                   'algorithm':'GameMaster._-C1b -> SquadManager._-m1v -> Team._-q1V -> Squad._-kK',
+                   'algorithm':'GameMaster._-C1b -> TeamManager._-m1v -> TeamManager._-d1F -> Team._-q1V -> Squad._-kK',
                    'temporary_state':'disposed and hypothetical-dead units filtered; all pointers/vectors restored',
                    'methods':len(methods),'runtime_tested':False}
