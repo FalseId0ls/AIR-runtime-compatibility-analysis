@@ -4011,7 +4011,7 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False, use_predictor
 
 
 def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
-    """Incremental P overlay for Q/O-patched SWFs; repeat-safe.
+    """Incremental P v3 overlay: exact scheduler, tap-to-faint simulation, gold arrow.
 
     One independent new DoABC and two keyboard input-method prefixes. No
     changes to the game master, network serializers, unit stats or assets.
@@ -4042,7 +4042,7 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
     if len(games)!=1 or len(oldmod)!=1 or len(extra)>1 or len(predictors)>1:
         raise ValueError('P patch requires one game ABC, one O/Q overlay, and at most one P/predictor DoABC')
     if not extra and not oldmod[0][3]==_build_dual_arsenal_abc(engine)[0]:
-        raise ValueError('P patch requires installed v10 Q/O overlay. Apply --arsenal-q-only first.')
+        raise ValueError('P patch requires installed v12 Q/O overlay. Apply --arsenal-q-only first.')
     if extra and extra[0][3] not in (wanted,previous_v1,previous_v2):
         raise ValueError('Existing P overlay differs from verified v1/v2 implementations; no overwrite')
     if predictors and predictors[0][3] != predictor_wanted:
@@ -4293,7 +4293,7 @@ def main(argv=None):
     p.add_argument('--compatible-variant',action='store_true',help='Allow unrelated changes when original control method fingerprints still match')
     p.add_argument('--wardrobe-only',action='store_true',help='Fix wardrobe #1009 in existing launcher-patched or original SWFs without applying control or overlay patches')
     p.add_argument('--arsenal-q-only',action='store_true',help='Upgrade Q to use the captured local PvP profile, preserving existing O/P/wardrobe/launcher patches')
-    p.add_argument('--turn-order-p-only',action='store_true',help='Add or upgrade the P opponent HP turn-order panel, including the reopen-text fix, on an O/Q-patched SWF')
+    p.add_argument('--turn-order-p-only',action='store_true',help='Add or upgrade P v3: exact game turn order, tap-to-simulate faint, and gold next-opponent arrow on an O/Q-patched SWF')
     p.add_argument('--arsenal-transition-only',action='store_true',help='Fix O/Q read-only bag opening during PvP turn transitions, preserving other patches')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
