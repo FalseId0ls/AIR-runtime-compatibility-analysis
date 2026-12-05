@@ -1,0 +1,35 @@
+name: Unified patcher static validation
+
+on:
+  push:
+    branches:
+      - feat/p-menu-exact-turn-prediction
+      - fix/arena-girder-rotation-angle-1069
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile unified patcher
+        run: python -m py_compile scripts/arena_patch_all_fixed.py scripts/test_p_menu_exact.py
+      - name: Test P v3 generation, insertion and reapplication
+        run: python scripts/test_p_menu_exact.py
+      - name: Verify standalone CLI outside repository
+        run: |
+          cp scripts/arena_patch_all_fixed.py /tmp/arena_patch_all_fixed.py
+          cd /tmp
+          python arena_patch_all_fixed.py --help
+      - name: Package single-file patcher
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-unified-patcher
+          path: scripts/arena_patch_all_fixed.py
