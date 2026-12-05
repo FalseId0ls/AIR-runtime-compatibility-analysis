@@ -18,6 +18,8 @@ The relevant client-side selection path is:
 
 P v3 calls TeamManager._-m1v() directly. It therefore uses the same team, squad, and unit selection code as the game, including its ordering quirks and implementation bugs. It does not substitute a conventional round-robin algorithm.
 
+One observed edge case is in Team.isActive(): it tracks whether any squad is non-inactive separately from whether any squad is non-eliminated. Those two conditions can be satisfied by different squads, so a team can be reported active even when no single squad is selectable. The later squad selector checks individual squads. P v3 preserves this behavior by invoking the original methods; it does not replace the result with a cleaner interpretation.
+
 ## Matching end-of-turn cleanup
 
 Before calling the scheduler, P v3 constructs temporary unit vectors for every squad:
