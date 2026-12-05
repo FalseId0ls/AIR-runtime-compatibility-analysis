@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply ArenaGuard Smooth Girder + A/D + 0 fire + O opponent and Q self arsenal (v10).
+"""ArenaGuard unified patcher: smooth girder, A/D, 0, O/Q, P v3 and Guardian visibility.
 
 Single-file, Python 3 standard-library only. No intermediate SWFs or patcher
 scripts required. The private-namespace resolution is class-scoped to avoid
@@ -9,9 +9,11 @@ Supports two verified stock source layouts:
   - desktop Arena Guard v3 base (48,631 AVM2 method bodies)
 
 Usage:
-  python3 arena_patch_all_from_original.py arena-mobile.swf combined.swf
-  python3 arena_patch_all_from_original.py --compatible-variant custom.swf combined.swf
-  python3 arena_patch_all_from_original.py --login-bin message_1.bin arena-mobile.swf combined.swf
+  python3 arena_patch_all_fixed.py arena-mobile.swf combined.swf
+  python3 arena_patch_all_fixed.py --compatible-variant custom.swf combined.swf
+  python3 arena_patch_all_fixed.py --login-bin message_1.bin arena-mobile.swf combined.swf
+  python3 arena_patch_all_fixed.py --upgrade-existing old-combined.swf combined.swf
+  python3 arena_patch_all_fixed.py --guardian-only input.swf output.swf
 
 The optional --login-bin embeds full captured authentication material. Output
 with this option is CREDENTIAL-BEARING; keep it private. Never publish it.
@@ -26,6 +28,8 @@ import json
 import sys
 import types
 import tempfile
+import struct
+import zlib
 from pathlib import Path
 
 # Fully self-contained original patch engines. Each runs in an isolated module
@@ -3678,6 +3682,368 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
 # Data comes from the existing game master & live unit roster. It does not
 # read/write multiplayer packets, change turn selection, or manipulate units.
 
+# -------- Exact turn predictor (embedded, no companion file needed) --------
+def build_predictor_abc(e):
+    b=e.Builder(); q=b.q
+    Q={key:q('',key) for key in (
+        'Object','void','Boolean','int','String','panel','simDead','visibleRows',
+        'rowCount','arrow','warning','init','hide','reset','beginRows',
+        'registerRow','isSimDead','onPanelTouch','predictNext','updateArrow',
+        'touchable','addEventListener','removeEventListener','getTouch',
+        'getLocation','phase','y','stopImmediatePropagation','indexOf','push',
+        'length','splice','refresh','lastText','text','x','rotation','alpha',
+        'addChild','dispose','removeElement','addElementToCertainSortingLayer',
+        'scene','gameMaster','teams','value','_-Sl','_-iV','_-jy','_-m1v',
+        '_-q1v','isActive','_-oS','_-Ec','_-FA','_-VV','eliminated','_-FP',
+        'units','getUnits','squad','isLocal','POINTERS_LAYER','TOUCH','ENDED',
+    )}
+    Q.update({
+        'mod':q('wormixmod','OpponentTurnOrderPredictor'),
+        'Pmod':q('wormixmod','OpponentTurnOrder'),
+        'Singletons':q('ru.pragmatix.wormix.controller','Singletons'),
+        'services':q('','_-t'),
+        'TouchEvent':q('starling.events','TouchEvent'),
+        'TouchPhase':q('starling.events','TouchPhase'),
+        'Sprite':q('starling.display','Sprite'),
+        'Quad':q('starling.display','Quad'),
+        'SortingLayer':q('ru.pragmatix.wormix.scene','SortingLayer'),
+        'squadI':q('ru.pragmatix.wormix.objects:IUnit','squad'),
+        'unitX':q('ru.pragmatix.wormix.objects:IUnit','x'),
+        'unitY':q('ru.pragmatix.wormix.objects:IUnit','y'),
+        'arraySplice':q('','splice'),
+        'vectorSplice':q('http://adobe.com/AS3/2006/builtin','splice'),
+        'vectorIndexOf':q('http://adobe.com/AS3/2006/builtin','indexOf'),
+        'Array':q('','Array'),
+    })
+    arr=b.runtime()
+    Q['arr']=arr
+    gold=b.uint(0xFFD700)
+    shaft_wing_rot=b.dbl(0.7853981633974483)
+    shaft_wing_neg=b.dbl(-0.7853981633974483)
+    arrow_alpha=b.dbl(0.95)
+
+    def gl(a,n):e.get(a,n)
+    def sl(a,n):e.put(a,n)
+    def prop(a,name):a.op(0x60,Q['mod']);a.op(0x66,Q[name])
+    def setp(a,name,fn):a.op(0x60,Q['mod']);fn();a.op(0x61,Q[name])
+    def pbyte(a,n):a.op(0x24,n)
+    def new_array(a,local):
+        a.op(0x5d,Q['Array']);a.op(0x4a,Q['Array'],0);sl(a,local)
+
+    # Standard class/instance/script initializers.
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0xd0);a.op(0x49,0);a.op(0x47);iinit=a.out()
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0x47);cinit=a.out()
+    a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0x5d,Q['mod']);a.op(0x60,Q['Object']);a.op(0x30)
+    a.op(0x60,Q['Object']);a.op(0x58,0);a.op(0x1d);a.op(0x68,Q['mod']);a.op(0x47)
+    scriptinit=a.out()
+
+    # init(panel): make the panel a touch surface and attach one bubbling listener.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    prop(a,'panel');gl(a,1);a.br(0x13,'same_panel')
+    prop(a,'panel');a.br(0x12,'attach')
+    prop(a,'panel');a.op(0x60,Q['TouchEvent']);a.op(0x66,Q['TOUCH'])
+    a.op(0x60,Q['mod']);a.op(0x66,Q['onPanelTouch'])
+    a.op(0x4f,Q['removeEventListener'],2)
+    a.mark('attach')
+    setp(a,'panel',lambda:gl(a,1))
+    gl(a,1);a.op(0x26);a.op(0x61,Q['touchable'])
+    gl(a,1);a.op(0x60,Q['TouchEvent']);a.op(0x66,Q['TOUCH'])
+    a.op(0x60,Q['mod']);a.op(0x66,Q['onPanelTouch'])
+    a.op(0x4f,Q['addEventListener'],2)
+    prop(a,'simDead');a.br(0x11,'same_panel')
+    new_array(a,2);setp(a,'simDead',lambda:gl(a,2))
+    a.mark('same_panel');a.op(0x47);init=a.out()
+
+    # hide(): detach the panel listener and remove only our own world-space arrow.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    prop(a,'panel');a.br(0x12,'arrow')
+    prop(a,'panel');a.op(0x60,Q['TouchEvent']);a.op(0x66,Q['TOUCH'])
+    a.op(0x60,Q['mod']);a.op(0x66,Q['onPanelTouch'])
+    a.op(0x4f,Q['removeEventListener'],2)
+    setp(a,'panel',lambda:a.op(0x20))
+    a.mark('arrow')
+    prop(a,'arrow');a.br(0x12,'done')
+    a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);a.op(0x66,Q['scene']);sl(a,1)
+    gl(a,1);a.br(0x12,'dispose_only')
+    gl(a,1);prop(a,'arrow');a.op(0x4f,Q['removeElement'],1)
+    a.mark('dispose_only')
+    prop(a,'arrow');a.op(0x4f,Q['dispose'],0)
+    setp(a,'arrow',lambda:a.op(0x20))
+    a.mark('done');a.op(0x47);hide=a.out()
+
+    # reset(): called only when the P menu moves to a different battle screen.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
+    new_array(a,1);setp(a,'simDead',lambda:gl(a,1))
+    new_array(a,1);setp(a,'visibleRows',lambda:gl(a,1))
+    setp(a,'rowCount',lambda:a.op(0x24,0))
+    setp(a,'warning',lambda:a.op(0x27))
+    a.op(0x47);reset=a.out()
+
+    # beginRows(): clear the hit-test map before each text refresh.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    new_array(a,1);setp(a,'visibleRows',lambda:gl(a,1))
+    setp(a,'rowCount',lambda:a.op(0x24,0))
+    a.op(0x47);begin_rows=a.out()
+
+    # registerRow(unit): preserve the exact row -> unit mapping displayed by P.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    prop(a,'visibleRows');a.br(0x11,'has_rows')
+    new_array(a,2);setp(a,'visibleRows',lambda:gl(a,2))
+    a.mark('has_rows')
+    prop(a,'visibleRows');gl(a,1);a.op(0x4f,Q['push'],1)
+    prop(a,'rowCount');a.op(0x24,1);a.op(0xa0);a.op(0x61,Q['rowCount'])
+    a.op(0x47);register_row=a.out()
+
+    # isSimDead(unit): Boolean.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    prop(a,'simDead');a.br(0x12,'false')
+    prop(a,'simDead');gl(a,1);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x18,'true')
+    a.mark('false');a.op(0x27);a.op(0x48)
+    a.mark('true');a.op(0x26);a.op(0x48)
+    is_sim_dead=a.out()
+
+    # onPanelTouch(event): tap a displayed row to toggle its hypothetical faint.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    gl(a,1);a.op(0x4f,Q['stopImmediatePropagation'],0)
+    gl(a,1);prop(a,'panel');a.op(0x46,Q['getTouch'],1);sl(a,2)
+    gl(a,2);a.br(0x12,'done')
+    gl(a,2);a.op(0x66,Q['phase']);a.op(0x60,Q['TouchPhase']);a.op(0x66,Q['ENDED']);a.br(0x14,'done')
+    gl(a,2);prop(a,'panel');a.op(0x46,Q['getLocation'],1);a.op(0x66,Q['y']);sl(a,3)
+    gl(a,3);pbyte(a,18);a.br(0x15,'done')
+    gl(a,3);prop(a,'rowCount');pbyte(a,26);a.op(0xa2);pbyte(a,18);a.op(0xa0);a.br(0x18,'done')
+    gl(a,3);pbyte(a,18);a.op(0xa1);pbyte(a,26);a.op(0xa3);a.op(0x73);sl(a,4)
+    prop(a,'visibleRows');gl(a,4);a.op(0x66,Q['arr']);sl(a,5)
+    gl(a,5);a.br(0x12,'done')
+    prop(a,'simDead');a.br(0x11,'has_sim')
+    new_array(a,6);setp(a,'simDead',lambda:gl(a,6))
+    a.mark('has_sim')
+    prop(a,'simDead');gl(a,5);a.op(0x46,Q['indexOf'],1);sl(a,6)
+    gl(a,6);pbyte(a,0);a.br(0x15,'add_sim')
+    prop(a,'simDead');gl(a,6);pbyte(a,1);a.op(0x4f,Q['arraySplice'],2)
+    a.br(0x10,'refresh')
+    a.mark('add_sim')
+    prop(a,'simDead');gl(a,5);a.op(0x4f,Q['push'],1)
+    a.mark('refresh')
+    a.op(0x60,Q['Pmod']);a.op(0x20);a.op(0x61,Q['lastText'])
+    a.op(0x60,Q['Pmod']);a.op(0x4f,Q['refresh'],0)
+    a.mark('done');a.op(0x47);panel_touch=a.out()
+
+    # predictNext(gameMaster): invoke the ORIGINAL manager._-m1v() selection
+    # routine after applying finalizeTurn's disposed-unit filtering to temporary
+    # vectors. Every cursor and vector is restored before returning.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    setp(a,'warning',lambda:a.op(0x27))
+    gl(a,1);a.br(0x12,'early_null')
+    gl(a,1);a.op(0x66,Q['_-Sl']);sl(a,2)
+    gl(a,2);a.br(0x12,'early_null')
+    gl(a,2);a.op(0x66,Q['teams']);sl(a,3)
+    gl(a,3);a.br(0x12,'early_null')
+    gl(a,3);a.op(0x66,Q['length']);sl(a,4)
+    gl(a,4);pbyte(a,0);a.br(0x13,'early_null')
+    gl(a,2);a.op(0x66,Q['_-iV']);sl(a,33)
+    gl(a,33);a.br(0x12,'early_null')
+    gl(a,33);a.op(0x66,Q['value']);sl(a,5)
+    # Locals 6..11 are snapshot arrays; 12..35 are loop/simulation scratch.
+    pbyte(a,0);sl(a,25)  # modified=false
+    a.op(0x20);sl(a,30)  # result=null
+    a.mark('try_start')
+    for n in range(6,12):new_array(a,n)
+    prop(a,'simDead');sl(a,18)
+    gl(a,18);a.br(0x11,'sim_ready')
+    new_array(a,19);setp(a,'simDead',lambda:gl(a,19));prop(a,'simDead');sl(a,18)
+    a.mark('sim_ready')
+    pbyte(a,0);sl(a,22)  # totalUnits
+    pbyte(a,0);sl(a,12)  # teamIndex
+    a.br(0x10,'team_snapshot_guard')
+    a.mark('team_snapshot',back=True)
+    gl(a,3);gl(a,12);a.op(0x66,Q['arr']);sl(a,13)  # team
+    gl(a,13);a.br(0x12,'snapshot_unsafe')
+    gl(a,6);gl(a,13);a.op(0x66,Q['_-Ec']);a.op(0x4f,Q['push'],1)
+    gl(a,7);gl(a,13);a.op(0x66,Q['_-FA']);a.op(0x4f,Q['push'],1)
+    gl(a,13);a.op(0x66,Q['_-oS']);sl(a,14)  # squads
+    gl(a,14);a.br(0x12,'snapshot_unsafe')
+    pbyte(a,0);sl(a,15)  # squadIndex
+    a.br(0x10,'squad_snapshot_guard')
+    a.mark('squad_snapshot',back=True)
+    gl(a,14);gl(a,15);a.op(0x66,Q['arr']);sl(a,16)
+    gl(a,16);a.br(0x12,'snapshot_unsafe')
+    gl(a,8);gl(a,16);a.op(0x4f,Q['push'],1)
+    gl(a,9);gl(a,16);a.op(0x66,Q['_-FP']);a.op(0x4f,Q['push'],1)
+    gl(a,10);gl(a,16);a.op(0x66,Q['units']);a.op(0x4f,Q['push'],1)
+    gl(a,16);a.op(0x27);a.op(0x46,Q['getUnits'],1);sl(a,17)
+    gl(a,17);a.br(0x12,'snapshot_unsafe')
+    pbyte(a,0);sl(a,20)  # deadIndex
+    a.br(0x10,'dead_guard')
+    a.mark('dead_loop',back=True)
+    gl(a,18);gl(a,20);a.op(0x66,Q['arr']);sl(a,21)
+    gl(a,21);a.br(0x12,'dead_next')
+    gl(a,21);a.op(0x66,Q['squadI']);gl(a,16);a.br(0x14,'dead_next')
+    gl(a,17);gl(a,21);a.op(0x46,Q['vectorIndexOf'],1);sl(a,23)
+    gl(a,23);pbyte(a,0);a.br(0x15,'dead_next')
+    gl(a,17);gl(a,23);pbyte(a,1);a.op(0x4f,Q['vectorSplice'],2)
+    a.mark('dead_next');a.op(0xc2,20)
+    a.mark('dead_guard');gl(a,20);gl(a,18);a.op(0x66,Q['length']);a.br(0x15,'dead_loop')
+    gl(a,11);gl(a,17);a.op(0x4f,Q['push'],1)
+    gl(a,22);gl(a,17);a.op(0x66,Q['length']);a.op(0xa0);sl(a,22)
+    a.op(0xc2,15)
+    a.mark('squad_snapshot_guard');gl(a,15);gl(a,14);a.op(0x66,Q['length']);a.br(0x15,'squad_snapshot')
+    a.op(0xc2,12)
+    a.mark('team_snapshot_guard');gl(a,12);gl(a,4);a.br(0x15,'team_snapshot')
+    # All snapshots are complete. Begin mutation of temporary vectors.
+    a.op(0x26);sl(a,25)  # modified=true before the first replacement
+    pbyte(a,0);sl(a,12)
+    a.br(0x10,'apply_guard')
+    a.mark('apply_loop',back=True)
+    gl(a,8);gl(a,12);a.op(0x66,Q['arr']);sl(a,16)
+    gl(a,11);gl(a,12);a.op(0x66,Q['arr']);sl(a,17)
+    gl(a,16);gl(a,17);a.op(0x61,Q['units'])
+    a.op(0xc2,12)
+    a.mark('apply_guard');gl(a,12);gl(a,8);a.op(0x66,Q['length']);a.br(0x15,'apply_loop')
+    # Repeatedly invoke the exact game method until the next non-local unit appears.
+    a.mark('simulate')
+    new_array(a,29)  # seen units
+    pbyte(a,0);sl(a,27)  # step
+    a.op(0x20);sl(a,30)  # result=null
+    a.br(0x10,'step_guard')
+    a.mark('step_loop',back=True)
+    gl(a,2);a.op(0x46,Q['_-m1v'],0);sl(a,28)
+    gl(a,28);a.br(0x12,'restore_path')
+    gl(a,29);gl(a,28);a.op(0x46,Q['indexOf'],1);pbyte(a,0);a.br(0x18,'restore_path')
+    gl(a,29);gl(a,28);a.op(0x4f,Q['push'],1)
+    gl(a,28);a.op(0x66,Q['squadI']);sl(a,31)
+    gl(a,31);a.br(0x12,'unsafe_candidate')
+    gl(a,31);a.op(0x46,Q['isLocal'],0);a.br(0x11,'next_step')
+    gl(a,28);sl(a,30)
+    a.br(0x10,'restore_path')
+    a.mark('unsafe_candidate')
+    setp(a,'warning',lambda:a.op(0x26))
+    a.br(0x10,'restore_path')
+    a.mark('next_step');a.op(0xc2,27)
+    a.mark('step_guard');gl(a,27);gl(a,22);pbyte(a,1);a.op(0xa0);a.br(0x15,'step_loop')
+    a.mark('restore_path')
+    a.mark('try_end')
+    a.br(0x10,'restore')
+    # Catch all VM exceptions from the original scheduler, then restore snapshots.
+    a.mark('catch')
+    a.op(0x29)
+    setp(a,'warning',lambda:a.op(0x26))
+    a.op(0x20);sl(a,30)
+    gl(a,25);a.br(0x12,'catch_no_mutation')
+    a.br(0x10,'restore')
+    a.mark('catch_no_mutation')
+    gl(a,30);a.op(0x48)
+    # Restore manager/team/squad cursors and the original unit vectors.
+    a.mark('restore')
+    gl(a,2);a.op(0x66,Q['_-iV']);gl(a,5);a.op(0x61,Q['value'])
+    pbyte(a,0);sl(a,12)
+    a.br(0x10,'restore_team_guard')
+    a.mark('restore_team_loop',back=True)
+    gl(a,3);gl(a,12);a.op(0x66,Q['arr']);sl(a,13)
+    gl(a,13);gl(a,6);gl(a,12);a.op(0x66,Q['arr']);a.op(0x61,Q['_-Ec'])
+    gl(a,13);gl(a,7);gl(a,12);a.op(0x66,Q['arr']);a.op(0x61,Q['_-FA'])
+    a.op(0xc2,12)
+    a.mark('restore_team_guard');gl(a,12);gl(a,4);a.br(0x15,'restore_team_loop')
+    pbyte(a,0);sl(a,32)
+    a.br(0x10,'restore_squad_guard')
+    a.mark('restore_squad_loop',back=True)
+    gl(a,8);gl(a,32);a.op(0x66,Q['arr']);sl(a,16)
+    gl(a,16);gl(a,9);gl(a,32);a.op(0x66,Q['arr']);a.op(0x61,Q['_-FP'])
+    gl(a,16);gl(a,10);gl(a,32);a.op(0x66,Q['arr']);a.op(0x61,Q['units'])
+    a.op(0xc2,32)
+    a.mark('restore_squad_guard');gl(a,32);gl(a,8);a.op(0x66,Q['length']);a.br(0x15,'restore_squad_loop')
+    gl(a,30);a.op(0x48)
+    # Early exits before any temporary mutation.
+    a.mark('snapshot_unsafe')
+    setp(a,'warning',lambda:a.op(0x26))
+    a.br(0x10,'early_null')
+    a.mark('early_null');a.op(0x20);a.op(0x48)
+    code_predict=a.out()
+    exceptions=[(a.labels['try_start'],a.labels['try_end'],a.labels['catch'],0,0)]
+
+    # updateArrow(target): persistent gold pointer in the game's pointer layer.
+    a=e.ASM();a.op(0xd0);a.op(0x30)
+    gl(a,1);a.br(0x12,'remove')
+    a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);a.op(0x66,Q['scene']);sl(a,3)
+    gl(a,3);a.br(0x12,'done')
+    prop(a,'arrow');a.br(0x11,'position')
+    a.op(0x5d,Q['Sprite']);a.op(0x4a,Q['Sprite'],0);sl(a,2)
+    gl(a,2);a.op(0x27);a.op(0x61,Q['touchable'])
+    gl(a,2);a.op(0x2f,arrow_alpha);a.op(0x61,Q['alpha'])
+    # Vertical shaft.
+    a.op(0x5d,Q['Quad']);pbyte(a,6);pbyte(a,24);a.op(0x2e,gold);a.op(0x4a,Q['Quad'],3);sl(a,4)
+    gl(a,4);a.b.extend(b'\x24\xfd');a.op(0x61,Q['x'])
+    gl(a,2);gl(a,4);a.op(0x4f,Q['addChild'],1)
+    # Left and right arrowhead strokes.
+    a.op(0x5d,Q['Quad']);pbyte(a,5);pbyte(a,14);a.op(0x2e,gold);a.op(0x4a,Q['Quad'],3);sl(a,4)
+    gl(a,4);a.op(0x2f,shaft_wing_rot);a.op(0x61,Q['rotation'])
+    gl(a,4);a.b.extend(b'\x24\xf8');a.op(0x61,Q['x'])
+    gl(a,4);pbyte(a,14);a.op(0x61,Q['y'])
+    gl(a,2);gl(a,4);a.op(0x4f,Q['addChild'],1)
+    a.op(0x5d,Q['Quad']);pbyte(a,5);pbyte(a,14);a.op(0x2e,gold);a.op(0x4a,Q['Quad'],3);sl(a,4)
+    gl(a,4);a.op(0x2f,shaft_wing_neg);a.op(0x61,Q['rotation'])
+    gl(a,4);pbyte(a,8);a.op(0x61,Q['x'])
+    gl(a,4);pbyte(a,14);a.op(0x61,Q['y'])
+    gl(a,2);gl(a,4);a.op(0x4f,Q['addChild'],1)
+    setp(a,'arrow',lambda:gl(a,2))
+    gl(a,3);prop(a,'arrow');a.op(0x60,Q['SortingLayer']);a.op(0x66,Q['POINTERS_LAYER']);a.op(0x4f,Q['addElementToCertainSortingLayer'],2)
+    a.mark('position')
+    prop(a,'arrow');gl(a,1);a.op(0x66,Q['unitX']);a.op(0x61,Q['x'])
+    prop(a,'arrow');gl(a,1);a.op(0x66,Q['unitY']);pbyte(a,70);a.op(0xa1);a.op(0x61,Q['y'])
+    a.br(0x10,'done')
+    a.mark('remove')
+    prop(a,'arrow');a.br(0x12,'done')
+    a.op(0x60,Q['Singletons']);a.op(0x66,Q['services']);a.op(0x66,Q['scene']);sl(a,3)
+    gl(a,3);a.br(0x12,'remove_dispose')
+    gl(a,3);prop(a,'arrow');a.op(0x4f,Q['removeElement'],1)
+    a.mark('remove_dispose')
+    prop(a,'arrow');a.op(0x4f,Q['dispose'],0)
+    setp(a,'arrow',lambda:a.op(0x20))
+    a.mark('done');a.op(0x47);update_arrow=a.out()
+
+    methods=[(0,Q['void'],[]),(0,Q['void'],[]),(0,Q['void'],[]),
+             (1,Q['void'],[Q['Object']]),(0,Q['void'],[]),(0,Q['void'],[]),
+             (0,Q['void'],[]),(1,Q['void'],[Q['Object']]),
+             (1,Q['Boolean'],[Q['Object']]),(1,Q['void'],[Q['Object']]),
+             (1,Q['Object'],[Q['Object']]),(1,Q['void'],[Q['Object']])]
+    codes=[(iinit,2,1,4,5),(cinit,1,1,3,4),(scriptinit,3,1,1,3),
+           (init,6,4,3,4),(hide,5,3,3,4),(reset,3,2,3,4),
+           (begin_rows,3,2,3,4),(register_row,4,2,3,4),
+           (is_sim_dead,3,2,3,4),(panel_touch,7,7,3,4),
+           (code_predict,12,36,3,4,exceptions),(update_arrow,8,5,3,4)]
+    output=bytearray(b.constants());output+=e.vu(len(methods))
+    for argc,ret,args in methods:
+        output+=e.vu(argc)+e.vu(ret)
+        for arg in args:output+=e.vu(arg)
+        output+=e.vu(0)+b'\0'
+    output+=e.vu(0)  # metadata
+    output+=e.vu(1)+e.vu(Q['mod'])+e.vu(Q['Object'])+b'\0'+e.vu(0)+e.vu(0)+e.vu(0)
+    output+=e.vu(1)+e.vu(15)  # 6 static slots + 9 static methods
+    for name,typeq in [('panel',Q['Object']),('simDead',Q['Object']),
+        ('visibleRows',Q['Object']),('rowCount',Q['int']),('arrow',Q['Object']),
+        ('warning',Q['Boolean'])]:
+        output+=e.vu(Q[name])+b'\0'+e.vu(0)+e.vu(typeq)+e.vu(0)
+    for i,name in [(3,'init'),(4,'hide'),(5,'reset'),(6,'beginRows'),
+                   (7,'registerRow'),(8,'isSimDead'),(9,'onPanelTouch'),
+                   (10,'predictNext'),(11,'updateArrow')]:
+        output+=e.vu(Q[name])+b'\1'+e.vu(0)+e.vu(i)
+    output+=e.vu(1)+e.vu(2)+e.vu(1)+e.vu(Q['mod'])+b'\4'+e.vu(1)+e.vu(0)
+    output+=e.vu(len(codes))
+    for i,entry in enumerate(codes):
+        code,stack,localcount,idepth,mdepth=entry[:5]
+        ex=entry[5] if len(entry)>5 else []
+        output+=(e.vu(i)+e.vu(stack)+e.vu(localcount)+e.vu(idepth)+e.vu(mdepth)+
+                 e.vu(len(code))+code+e.vu(len(ex)))
+        for item in ex:
+            for value in item:output+=e.vu(value)
+        output+=e.vu(0)
+    result=bytes(output)
+    return result,{'class':'wormixmod::OpponentTurnOrderPredictor',
+                   'algorithm':'GameMaster._-C1b -> TeamManager._-m1v -> TeamManager._-d1F -> Team._-q1V -> Squad._-kK',
+                   'temporary_state':'disposed and hypothetical-dead units filtered; all pointers/vectors restored',
+                   'methods':len(methods),'runtime_tested':False}
+
+
 def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False, use_predictor=False):
     """Create P overlay; legacy flag builds exact old bytes for safe upgrades."""
     b=e.Builder();q=b.q
@@ -4020,7 +4386,6 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
     """
     if engine is None:
         engine=_import_engine(_OPPONENT_SOURCE,'arena_opponent_turn_order_p')
-    from p_menu_exact import build_predictor_abc
     import struct,zlib,hashlib
     raw,sig=engine.unpack_swf(swf)
     tags=list(engine.swf_tag_records(raw))
@@ -4186,6 +4551,230 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
         'simulation':'tap an opponent row to remove that unit from a temporary post-finalize roster; tap again to restore'}
 
 
+# -------- Cloaked Guardian (embedded incremental patch) --------
+_GUARDIAN_HIDEABLE = ("ru.pragmatix.wormix.weapons.ammo", "HideableGuardingBot")
+_GUARDIAN_INVISIBLE = ("ru.pragmatix.wormix.weapons.ammo", "InvisibleGuardingBot")
+
+
+def _guardian_unpack_swf(data: bytes) -> tuple[bytes, bytes]:
+    signature = data[:3]
+    if signature == b"CWS":
+        raw = b"FWS" + data[3:8] + zlib.decompress(data[8:])
+    elif signature == b"FWS":
+        raw = data
+    else:
+        raise ValueError("Only CWS and FWS SWFs are supported")
+    if len(raw) < 8 or len(raw) != struct.unpack_from("<I", raw, 4)[0]:
+        raise ValueError("Malformed SWF length")
+    return raw, signature
+
+
+def _guardian_make_tag(kind: int, payload: bytes) -> bytes:
+    if len(payload) < 63:
+        return struct.pack("<H", (kind << 6) | len(payload)) + payload
+    return struct.pack("<HI", (kind << 6) | 63, len(payload)) + payload
+
+
+def _guardian_qname(pool, namespace: str, name: str) -> int:
+    return pool.mnidx(namespace, name)
+
+
+def patch_cloaked_guardian(source: bytes, compression: str = "keep") -> tuple[bytes, dict]:
+    """Patch enemy HideableGuardingBot visibility, preserving all other code."""
+    engine = _import_engine(_V5_SOURCE, "cloaked_guardian_patch_engine")
+    raw, signature = _guardian_unpack_swf(source)
+    entries = list(engine.tag_entries(raw))
+    candidates = []
+
+    for tag_index, (start, data_start, end, kind) in enumerate(entries):
+        if kind != 82:
+            continue
+        tag = raw[data_start:end]
+        abc_start = tag.find(b"\x00", 4)
+        if abc_start < 0:
+            continue
+        abc_start += 1
+        prefix = tag[:abc_start]
+        try:
+            abc = engine.ABC(tag[abc_start:])
+        except Exception:
+            continue
+        if _GUARDIAN_HIDEABLE in abc.instances and _GUARDIAN_INVISIBLE in abc.instances:
+            candidates.append((tag_index, start, data_start, end, prefix, abc))
+
+    if len(candidates) != 1:
+        raise ValueError(
+            "Expected exactly one game DoABC containing HideableGuardingBot "
+            f"and InvisibleGuardingBot; found {len(candidates)}"
+        )
+
+    tag_index, tag_start, data_start, tag_end, doabc_prefix, abc = candidates[0]
+    pool = abc.pool
+    q = {
+        "singletons": _guardian_qname(pool, "ru.pragmatix.wormix.controller", "Singletons"),
+        "services": _guardian_qname(pool, "", "_-t"),
+        "game_master": _guardian_qname(pool, "", "gameMaster"),
+        "get_player_team": _guardian_qname(
+            pool, "ru.pragmatix.wormix.game:IGameMaster", "getPlayerTeam"
+        ),
+        "get_team_id": _guardian_qname(pool, "", "getTeamId"),
+        "owner": _guardian_qname(pool, "", "owner"),
+        "squad": _guardian_qname(pool, "ru.pragmatix.wormix.objects:IUnit", "squad"),
+        "active_squad": _guardian_qname(
+            pool, "ru.pragmatix.wormix.game:IGameMaster", "activeSquad"
+        ),
+    }
+
+    body = abc.body(_GUARDIAN_HIDEABLE, "onSOT")
+    code = body["code"]
+
+    guard = engine.Asm()
+    guard.op("getlocal0")
+    guard.op("pushscope")
+    guard.op("getlex", q["singletons"])
+    guard.op("getproperty", q["services"])
+    guard.op("getproperty", q["game_master"])
+    guard.op("callproperty", q["get_player_team"], 0)
+    guard.op("callproperty", q["get_team_id"], 0)
+    guard.op("getlex", q["owner"])
+    guard.op("getproperty", q["squad"])
+    guard.op("callproperty", q["get_team_id"], 0)
+    guard.b.append(0xAB)  # equals
+    guard.op("iffalse", "enemy")
+
+    branch_opcode_pos = len(guard.b) - 4
+    branch_prefix = bytes(guard.b[: branch_opcode_pos + 1])
+
+    # Idempotency: recognize our exact guard and verify its branch target.
+    if code.startswith(branch_prefix):
+        delta = int.from_bytes(
+            code[branch_opcode_pos + 1 : branch_opcode_pos + 4],
+            "little",
+            signed=True,
+        )
+        branch_target = branch_opcode_pos + 4 + delta
+        if branch_target == len(code) - 1 and code[-1] == 0x47:
+            return source, {
+                "status": "already-patched",
+                "target_class": "HideableGuardingBot",
+                "target_method": "onSOT",
+                "runtime_tested": False,
+            }
+        raise ValueError(
+            "A partial or unknown Cloaked Guardian guard is present; "
+            "refusing to stack another patch"
+        )
+
+    # The original method starts by comparing the active squad with the
+    # owner's squad. Fingerprint that exact semantic prefix before editing.
+    original_prefix = (
+        b"\xD0\x30"
+        + bytes([0x60]) + engine.u30(q["singletons"])
+        + bytes([0x66]) + engine.u30(q["services"])
+        + bytes([0x66]) + engine.u30(q["game_master"])
+        + bytes([0x66]) + engine.u30(q["active_squad"])
+        + bytes([0x46]) + engine.u30(q["get_team_id"]) + b"\x00"
+        + bytes([0x60]) + engine.u30(q["owner"])
+        + bytes([0x66]) + engine.u30(q["squad"])
+        + bytes([0x46]) + engine.u30(q["get_team_id"]) + b"\x00\xAB"
+    )
+    if not code.startswith(original_prefix) or not code.endswith(b"\x47"):
+        raise ValueError(
+            "HideableGuardingBot.onSOT does not match a recognized stock "
+            "layout; refusing to patch"
+        )
+
+    # Exception-table offsets would need relocation. Fail closed if a future
+    # build adds any.
+    reader = engine.Reader(abc.b, body["start"])
+    for _ in range(5):
+        reader.u30()
+    reader.sl(reader.u30())
+    if reader.u30() != 0:
+        raise ValueError("onSOT has exception handlers; refusing unsafe patch")
+
+    # Enemy owner: return before hidden/timer logic. Local owner: continue
+    # through the original onSOT body unchanged.
+    guard.b.extend(code[2:])
+    guard.label("enemy")
+    guard.op("returnvoid")
+    new_code = guard.bytes()
+
+    abc.setbody(
+        _GUARDIAN_HIDEABLE,
+        "onSOT",
+        new_code,
+        body["locals"],
+        body["maxstack"],
+    )
+    new_abc = abc.output()
+
+    # Reparse and prove that exactly one method body changed.
+    verified = engine.ABC(new_abc)
+    verified_body = verified.body(_GUARDIAN_HIDEABLE, "onSOT")
+    if verified_body["code"] != new_code:
+        raise AssertionError("Patched onSOT did not survive ABC serialization")
+    if len(verified.bodies) != len(abc.bodies):
+        raise AssertionError("AVM2 method-body count changed")
+    for method_id, old_body in abc.bodies.items():
+        expected = new_code if method_id == body["method"] else old_body["code"]
+        if verified.bodies[method_id]["code"] != expected:
+            raise AssertionError(f"Unexpected method changed: {method_id}")
+
+    new_payload = doabc_prefix + new_abc
+    new_tag = _guardian_make_tag(82, new_payload)
+    rewritten = bytearray(raw)
+    rewritten[tag_start:tag_end] = new_tag
+    rewritten[4:8] = struct.pack("<I", len(rewritten))
+
+    # Prove tag count is stable and every tag except the target DoABC is
+    # byte-identical.
+    after_entries = list(engine.tag_entries(bytes(rewritten)))
+    if len(after_entries) != len(entries):
+        raise AssertionError("SWF tag count changed")
+    for index, (before, after) in enumerate(zip(entries, after_entries)):
+        before_start, _, before_end, before_kind = before
+        after_start, _, after_end, after_kind = after
+        if index == tag_index:
+            if before_kind != 82 or after_kind != 82:
+                raise AssertionError("Target DoABC tag changed type")
+        elif (
+            before_kind != after_kind
+            or raw[before_start:before_end] != rewritten[after_start:after_end]
+        ):
+            raise AssertionError(f"Unrelated SWF tag {index} changed")
+
+    output_format = signature.decode("ascii").lower() if compression == "keep" else compression
+    if output_format == "cws":
+        result = b"CWS" + rewritten[3:8] + zlib.compress(rewritten[8:], 9)
+    elif output_format == "fws":
+        result = bytes(rewritten)
+    else:
+        raise ValueError("Unsupported compression: " + output_format)
+
+    roundtrip, _ = _guardian_unpack_swf(result)
+    if roundtrip != bytes(rewritten):
+        raise AssertionError("SWF compression round-trip failed")
+
+    return result, {
+        "status": "static-pass",
+        "target_class": "HideableGuardingBot",
+        "target_method": "onSOT",
+        "modified_method_count": 1,
+        "modified_method_id": body["method"],
+        "enemy_guardian": "skips hide/timer logic; original clip alpha is left unchanged",
+        "local_guardian": "original onSOT logic executes unchanged",
+        "network_or_gameplay_state_modified": False,
+        "all_other_method_bodies_preserved": True,
+        "all_other_swf_tags_preserved": True,
+        "source_sha256": hashlib.sha256(source).hexdigest(),
+        "output_sha256": hashlib.sha256(result).hexdigest(),
+        "source_bytes": len(source),
+        "output_bytes": len(result),
+        "runtime_tested": False,
+    }
+
+
 def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compression='keep'):
     size, hashes = _inspect(source)
     profile = None
@@ -4241,6 +4830,9 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     # when a read-only O/Q overlay is attached during PvP turn transitions.
     current,bag_report=patch_readonly_bag_lifecycle(current,'keep',engine=opponent)
     print('PASS: O/Q read-only lifecycle guard for PvP turn switches')
+    # Stage 8: opponent-only Cloaked Guardian visibility.
+    current,guardian_report=patch_cloaked_guardian(current,'keep')
+    print('PASS: opponent-only Cloaked Guardian visibility')
     # Optional captured-login injection, entirely separate from input actions.
     if login_bin is not None:
         current,login_report=opponent.patch_swf(current,login_bin,'keep')
@@ -4281,7 +4873,8 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
         'output_bytes':len(current), 'smooth_speed_deg_s':103.5,
         'shift_speed_deg_s':18,'A_D_degrees':'30 or 22.5 per original girder property',
         'O':'read-only opponent arsenal', 'Q':'self arsenal read-only on opponent move / native selectable on own move',
-        'P':'opponent live HP move-order panel, next mover highlighted, fainted hidden',
+        'P':'original scheduler prediction, hypothetical faint toggle, golden next-opponent arrow',
+        'guardian_visibility':guardian_report,
         '0':'instant charge and release',
         'login_bin_applied':login_bin is not None,
         'other_swf_tags_preserved':True,'runtime_tested':False,
@@ -4297,6 +4890,8 @@ def main(argv=None):
     p.add_argument('--arsenal-q-only',action='store_true',help='Upgrade Q to use the captured local PvP profile, preserving existing O/P/wardrobe/launcher patches')
     p.add_argument('--turn-order-p-only',action='store_true',help='Add or upgrade P v3: exact game turn order, tap-to-simulate faint, and gold next-opponent arrow on an O/Q-patched SWF')
     p.add_argument('--arsenal-transition-only',action='store_true',help='Fix O/Q read-only bag opening during PvP turn transitions, preserving other patches')
+    p.add_argument('--guardian-only',action='store_true',help='Apply opponent-only Cloaked Guardian visibility, preserving all other patches')
+    p.add_argument('--upgrade-existing',action='store_true',help='Apply all incremental upgrades to a previously combined O/Q-patched SWF (wardrobe, Q, P, transition, Guardian)')
     p.add_argument('--login-bin',type=Path,help='Optional private framed MobileLogin packet; embeds captured authentication credentials')
     p.add_argument('--compression',choices=['keep','cws','fws'],default='keep')
     p.add_argument('--report',type=Path,help='Write JSON with hashes and patch outcomes, not credentials')
@@ -4305,7 +4900,9 @@ def main(argv=None):
     try:
         source=args.input.read_bytes()
         packet=args.login_bin.read_bytes() if args.login_bin else None
-        if args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only or args.arsenal_transition_only:
+        if args.upgrade_existing:
+            args.wardrobe_only=args.arsenal_q_only=args.turn_order_p_only=args.arsenal_transition_only=args.guardian_only=True
+        if args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only or args.arsenal_transition_only or args.guardian_only:
             if packet is not None:
                 raise ValueError('--login-bin cannot be used with incremental-only flags')
             result=source
@@ -4324,6 +4921,10 @@ def main(argv=None):
                 result,bagreport=patch_readonly_bag_lifecycle(result,compression='keep')
                 report={'status':'static-pass','bag_transition_fix':bagreport,
                         'previous':report if (args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only) else None}
+            if args.guardian_only:
+                result,greport=patch_cloaked_guardian(result,compression='keep')
+                report={'status':'static-pass','guardian_visibility':greport,
+                        'previous':report if (args.wardrobe_only or args.arsenal_q_only or args.turn_order_p_only or args.arsenal_transition_only) else None}
             if args.compression != 'keep':
                 import zlib,struct
                 raw=result if result[:3]==b'FWS' else b'FWS'+result[3:8]+zlib.decompress(result[8:])
