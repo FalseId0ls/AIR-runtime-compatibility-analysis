@@ -62,8 +62,8 @@ This guard protects the overlay; it does not rewrite or repair the game's schedu
 
 ## Files
 
-- scripts/p_menu_exact.py — predictor helper, touch handling, hypothetical-faint state, and gold arrow.
-- scripts/arena_patch_all_fixed.py — P v3 DoABC integration and fingerprinted upgrades from the known P v1/v2 implementations.
+- scripts/arena_patch_all_fixed.py — embedded predictor helper, touch handling, hypothetical-faint state, gold arrow and all other patches.
+- The same file includes P v3 DoABC integration and fingerprinted upgrades from P v1/v2.
 - scripts/test_p_menu_exact.py — static DoABC construction and parser test.
 - .github/workflows/p-menu-static-validation.yml — CI static validation.
 
