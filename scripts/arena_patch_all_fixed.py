@@ -3678,7 +3678,7 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
 # Data comes from the existing game master & live unit roster. It does not
 # read/write multiplayer packets, change turn selection, or manipulate units.
 
-def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
+def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     """Create P overlay; legacy flag builds exact old bytes for safe upgrades."""
     b=e.Builder();q=b.q
     Q={key:q('',key) for key in ('Object','void','Boolean','int','String',
@@ -3696,28 +3696,6 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     Q['services']=q('','_-t');Q['gameMaster']=q('','gameMaster')
     Q['localTurn']=q('ru.pragmatix.wormix.game:IGameMaster','localTurn')
     Q['activeUnit']=q('ru.pragmatix.wormix.game:IGameMaster','activeUnit')
-
-    Q.update({
-        'managerField':q('','_-Sl'), 'managerIndex':q('','_-iV'),
-        'managerTeams':q('','teams'), 'managerFlag':q('','_-k1e'),
-        'managerStartTurn':q('','_-21i'), 'managerFindNextTeam':q('','_-d1F'),
-        'managerNext':q('','_-m1v'), 'teamSquads':q('','squads'),
-        'teamIsActive':q('','isActive'), 'teamLastIndex':q('','_-Ec'),
-        'teamLastNumber':q('','_-FA'), 'squadUnits':q('','units'),
-        'squadIndex':q('','_-FP'), 'squadInactive':q('','inactive'),
-        'squadPlayerType':q('','playerType'),
-        'squadControllerProfile':q('','controllerProfile'),
-        'squadInactiveMethod':q('','_-VV'), 'squadEliminated':q('','eliminated'),
-        'squadIsLocal':q('','isLocal'), 'recordI':q('ru.pragmatix.wormix.objects:IUnit','record'),
-        'unitName':q('','name'), 'unitClip':q('ru.pragmatix.wormix.objects:GameObject','clip'),
-        'getBounds':q('','getBounds'), 'leading':q('','leading'),
-        'touch':q('','TOUCH'), 'TouchPhase':q('starling.events','TouchPhase'),
-        'ENDED':q('','ENDED'), 'getTouch':q('','getTouch'),
-        'currentTarget':q('','currentTarget'), 'stopPropagation':q('','stopPropagation'),
-        'splice':q('','splice')
-    })
-    Q['pointerGold']=b.uint(0xFFD700)
-    zeroAlpha=b.dbl(0.0)
     Q['squadI']=q('ru.pragmatix.wormix.objects:IUnit','squad')
     Q['hpI']=q('ru.pragmatix.wormix.objects:IUnit','hp')
     Q['disposedI']=q('ru.pragmatix.wormix.objects:IUnit','disposed')
@@ -3738,17 +3716,6 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     def setp(a,name,fn):a.op(0x60,Q['mod']);fn();a.op(0x61,Q[name])
     def pstr(a,s):a.op(0x2c,b.s(s))
     def pu(a,n):a.op(0x25,n)
-
-    def newarr(a,n):
-        a.op(0x5d,Q['Array']);a.op(0x4a,Q['Array'],0);sl(a,n)
-    def getarr(a,arrlocal,indexlocal,outlocal):
-        gl(a,arrlocal);gl(a,indexlocal);a.op(0x66,Q['arr']);sl(a,outlocal)
-    def pusharr(a,arrlocal,valLocal):
-        gl(a,arrlocal);gl(a,valLocal);a.op(0x4f,Q['push'],1);a.op(0x29)
-    def pushstate(a,arrlocal,locals_):
-        gl(a,arrlocal)
-        for n in locals_: gl(a,n)
-        a.op(0x56,len(locals_));a.op(0x4f,Q['push'],1);a.op(0x29)
     def ret(a,yes):a.op(0x26 if yes else 0x27);a.op(0x48)
 
     # iinit, cinit, script init (same valid structure as existing O/Q helper).
@@ -3758,7 +3725,7 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     a.op(0x60,Q['Object']);a.op(0x58,0);a.op(0x1d);a.op(0x68,Q['mod']);a.op(0x47)
     scriptinit=a.out()
 
-    # hide(): removes panel and world pointer; reset preview-only fainted state.
+    # hide(): removes the scene-local, self-refreshed display. Keep roster
     # references while toggled off so the next move remains predictable.
     a=e.ASM();a.op(0xd0);a.op(0x30)
     setp(a,'shown',lambda:a.op(0x27))
@@ -3766,14 +3733,6 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     # contents so refresh() always paints text on the next P toggle.
     if not legacy_cached_text:
         setp(a,'lastText',lambda:a.op(0x20))
-    prop(a,'pointer');a.br(0x12,'no_pointer')
-    prop(a,'pointer');a.op(0x26);a.op(0x4f,Q['removeFromParent'],1)
-    setp(a,'pointer',lambda:a.op(0x20))
-    a.mark('no_pointer')
-    setp(a,'excluded',lambda:a.op(0x20))
-    setp(a,'rowUnits',lambda:a.op(0x20))
-    setp(a,'rowQuads',lambda:a.op(0x20))
-    setp(a,'predictionError',lambda:a.op(0x20))
     prop(a,'panel');a.br(0x12,'done')
     prop(a,'panel');a.op(0x26);a.op(0x4f,Q['removeFromParent'],1)
     setp(a,'panel',lambda:a.op(0x20))
@@ -3810,7 +3769,7 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     setp(a,'battleScreen',lambda:gl(a,2))
     a.mark('same_screen')
     a.op(0x5d,Q['Sprite']);a.op(0x4a,Q['Sprite'],0);sl(a,3)
-    gl(a,3);a.op(0x26);a.op(0x61,Q['touchable'])
+    gl(a,3);a.op(0x27);a.op(0x61,Q['touchable'])
     gl(a,3);a.op(0x24,10);a.op(0x61,Q['x'])
     gl(a,3);a.op(0x25,120);a.op(0x61,Q['y'])
     # dark translucent 246x218 backdrop
@@ -3831,23 +3790,8 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     a.op(0x4a,Q['TextField'],4);sl(a,6)
     gl(a,6);a.op(0x24,7);a.op(0x61,Q['x'])
     gl(a,6);a.op(0x24,6);a.op(0x61,Q['y'])
-    gl(a,6);a.op(0x27);a.op(0x61,Q['touchable'])
     gl(a,3);gl(a,6);a.op(0x4f,Q['addChild'],1)
     gl(a,2);gl(a,3);a.op(0x4f,Q['addChild'],1)
-    # Preview-only scenario state; never write to a live unit's HP/disposed flag.
-    newarr(a,8);setp(a,'excluded',lambda:gl(a,8))
-    newarr(a,8);setp(a,'rowUnits',lambda:gl(a,8))
-    newarr(a,8);setp(a,'rowQuads',lambda:gl(a,8))
-    setp(a,'predictionError',lambda:a.op(0x20))
-    # Golden down-arrow, positioned over the native selected unit each frame.
-    a.op(0x5d,Q['TextFormat']);pstr(a,'Arial');a.op(0x24,20);a.op(0x2e,Q['pointerGold'])
-    a.op(0x4a,Q['TextFormat'],3);sl(a,8)
-    a.op(0x5d,Q['TextField']);a.op(0x24,24);a.op(0x24,24);pstr(a,'▼');gl(a,8)
-    a.op(0x4a,Q['TextField'],4);sl(a,9)
-    gl(a,9);a.op(0x27);a.op(0x61,Q['touchable'])
-    gl(a,9);a.op(0x27);a.op(0x61,Q['visible'])
-    gl(a,2);gl(a,9);a.op(0x4f,Q['addChild'],1)
-    setp(a,'pointer',lambda:gl(a,9))
     setp(a,'panel',lambda:gl(a,3))
     setp(a,'label',lambda:gl(a,6))
     setp(a,'shown',lambda:a.op(0x26))
@@ -3864,22 +3808,13 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     a=e.ASM();a.op(0xd0);a.op(0x30);a.op(0x60,Q['mod']);a.op(0x4f,Q['refresh'],0);a.op(0x47)
     frame=a.out()
 
-    # refresh locals: 1=master,2=allUnits,3=index,4=unit,5=known,
-    # 9=next,10=text,11=shownCount,12=length,15=squad,16=screen,
-    # 17=manager,18=teams,19=team snapshots,20=squad snapshots,
-    # 21=manager index,22=hypothetical faint set,23=team index,24=team,
-    # 25=squads,26=squad index,27=squad,28=original units,29=filtered,
-    # 30=unit index,31=candidate,32=team active,33=eligible,
-    # 34=total units,35=max scan,36=scan count,37=state,38=row units,
-    # 39=row index,40=clip,41=bounds,42=row quads,43=row quad,
-    # 44=row unit,45=name,46=hp,47=excluded flag,48=pointer.
+    # refresh locals: 1=master, 2=allUnits, 3=index, 4=unit, 5=known,
+    # 6=active, 7=lastIdx, 8=scanIdx, 9=next, 10=text, 11=shownCount,
+    # 12=length, 13=origin, 14=scanCount, 15=squad, 16=screen.
     a=e.ASM();a.op(0xd0);a.op(0x30)
     prop(a,'shown');a.br(0x12,'done')
     prop(a,'label');a.br(0x12,'done')
     prop(a,'highlight');a.op(0x27);a.op(0x61,Q['visible'])
-    prop(a,'pointer');a.br(0x12,'no_pointer_start')
-    prop(a,'pointer');a.op(0x27);a.op(0x61,Q['visible'])
-    a.mark('no_pointer_start')
     a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.br(0x12,'remove')
     a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreenID'])
     a.op(0x60,Q['screenConst']);a.op(0x66,Q['BATTLE_SCENE']);a.br(0x14,'remove')
@@ -3891,282 +3826,95 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     gl(a,1);a.br(0x12,'done')
     gl(a,1);a.op(0x26);a.op(0x46,Q['getAllUnits'],1);sl(a,2)
     gl(a,2);a.br(0x12,'done')
-
-    # Rebuild the live opponent roster. HP is display-only; the game selector
-    # does not use HP as its eligibility predicate.
-    newarr(a,5);setp(a,'known',lambda:gl(a,5))
+    prop(a,'known');sl(a,5)
+    gl(a,5);a.br(0x11,'known_ok')
+    a.op(0x5d,Q['Array']);a.op(0x4a,Q['Array'],0);sl(a,5)
+    setp(a,'known',lambda:gl(a,5))
+    a.mark('known_ok')
     a.op(0x24,0);sl(a,3)
-    a.br(0x10,'roster_guard')
-    a.mark('roster_loop',back=True)
-    getarr(a,2,3,4)
-    gl(a,4);a.br(0x12,'roster_next')
+    a.br(0x10,'scan_guard')
+    a.mark('scan',back=True)
+    gl(a,2);gl(a,3);a.op(0x66,Q['arr']);sl(a,4)
+    gl(a,4);a.br(0x12,'scan_next')
     gl(a,4);a.op(0x66,Q['squadI']);sl(a,15)
-    gl(a,15);a.br(0x12,'roster_next')
-    gl(a,15);a.op(0x46,Q['isLocal'],0);a.br(0x11,'roster_next')
-    pusharr(a,5,4)
-    a.mark('roster_next');a.op(0xc2,3)
-    a.mark('roster_guard');gl(a,3);gl(a,2);a.op(0x66,Q['length']);a.br(0x15,'roster_loop')
-
-    # Native scheduler preview. First mirror finalizeTurn's selection-relevant
-    # disposed cleanup by filtering arrays (without touching Unit.disposed),
-    # then run the real SquadManager._-21i() and _-m1v() methods on a snapshot.
-    a.op(0x20);sl(a,9)
-    setp(a,'predictionError',lambda:a.op(0x20))
-    gl(a,1);a.op(0x66,Q['managerField']);sl(a,17)
-    gl(a,17);a.br(0x12,'no_scheduler')
-    gl(a,17);a.op(0x66,Q['managerTeams']);sl(a,18)
-    gl(a,18);a.br(0x12,'no_scheduler')
-    gl(a,18);a.op(0x66,Q['length']);a.op(0x24,0);a.br(0x16,'no_scheduler')
-    prop(a,'excluded');sl(a,22)
-    gl(a,22);a.br(0x11,'excluded_ready')
-    newarr(a,22);setp(a,'excluded',lambda:gl(a,22))
-    a.mark('excluded_ready')
-    newarr(a,19);newarr(a,20)
-    gl(a,17);a.op(0x66,Q['managerIndex']);a.op(0x66,Q['value']);sl(a,21)
-    a.op(0x24,0);sl(a,34)
-    a.op(0x24,0);sl(a,23)
-    a.br(0x10,'snapshot_team_guard')
-    a.mark('snapshot_team_loop',back=True)
-    getarr(a,18,23,24)
-    gl(a,19);gl(a,24);gl(a,24);a.op(0x66,Q['teamLastIndex'])
-    gl(a,24);a.op(0x66,Q['teamLastNumber']);a.op(0x56,3);a.op(0x4f,Q['push'],1);a.op(0x29)
-    gl(a,24);a.op(0x66,Q['teamSquads']);sl(a,25)
-    a.op(0x24,0);sl(a,26)
-    a.br(0x10,'snapshot_squad_guard')
-    a.mark('snapshot_squad_loop',back=True)
-    getarr(a,25,26,27)
-    gl(a,27);a.op(0x66,Q['squadUnits']);sl(a,28)
-    pushstate(a,20,[27,28])
-    gl(a,27);a.op(0x66,Q['squadIndex'])
-    gl(a,20);a.op(0x66,Q['length']);a.op(0x24,1);a.op(0xa1)
-    # Append the remaining selection-relevant squad fields to the just-added
-    # snapshot record using a compact parallel record replacement.
-    # Rebuild this record as [squad,units,index,inactive,playerType,controllerProfile].
-    gl(a,20);gl(a,20);a.op(0x66,Q['length']);a.op(0x24,1);a.op(0xa1);a.op(0x66,Q['arr']);sl(a,37)
-    gl(a,37);gl(a,27);gl(a,28);gl(a,27);a.op(0x66,Q['squadIndex'])
-    gl(a,27);a.op(0x66,Q['squadInactive']);gl(a,27);a.op(0x66,Q['squadPlayerType'])
-    gl(a,27);a.op(0x66,Q['squadControllerProfile']);a.op(0x56,6)
-    gl(a,20);gl(a,20);a.op(0x66,Q['length']);a.op(0x24,1);a.op(0xa1);a.op(0x61,Q['arr'])
-    newarr(a,29)
-    a.op(0x24,0);sl(a,30)
-    a.br(0x10,'filter_unit_guard')
-    a.mark('filter_unit_loop',back=True)
-    getarr(a,28,30,31)
-    gl(a,31);a.op(0x66,Q['disposedI']);a.br(0x11,'filter_unit_next')
-    gl(a,22);gl(a,31);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x18,'filter_unit_next')
-    pusharr(a,29,31);a.op(0xc2,34)
-    a.mark('filter_unit_next');a.op(0xc2,30)
-    a.mark('filter_unit_guard');gl(a,30);gl(a,28);a.op(0x66,Q['length']);a.br(0x15,'filter_unit_loop')
-    gl(a,27);gl(a,29);a.op(0x61,Q['squadUnits'])
-    a.op(0xc2,26)
-    a.mark('snapshot_squad_guard');gl(a,26);gl(a,25);a.op(0x66,Q['length']);a.br(0x15,'snapshot_squad_loop')
-    a.op(0xc2,23)
-    a.mark('snapshot_team_guard');gl(a,23);gl(a,18);a.op(0x66,Q['length']);a.br(0x15,'snapshot_team_loop')
-
-    # Prepare the exact next-turn inactive-squad state. In the game's cleanup
-    # branch _-zs() disposes inactive squads; empty them in the preview first
-    # so the native _-21i() can run without invoking Unit.disposed setters.
-    a.op(0x24,0);sl(a,23)
-    a.br(0x10,'prepare_team_guard')
-    a.mark('prepare_team_loop',back=True)
-    getarr(a,18,23,24)
-    gl(a,24);a.op(0x46,Q['teamIsActive'],0);sl(a,32)
-    gl(a,32);a.br(0x12,'preclear_team')
-    gl(a,17);a.op(0x66,Q['managerFlag']);a.br(0x11,'preclear_team')
-    a.br(0x10,'prepare_team_next')
-    a.mark('preclear_team')
-    gl(a,24);a.op(0x66,Q['teamSquads']);sl(a,25)
-    a.op(0x24,0);sl(a,26)
-    a.br(0x10,'preclear_squad_guard')
-    a.mark('preclear_squad_loop',back=True)
-    getarr(a,25,26,27)
-    gl(a,27);a.op(0x46,Q['squadInactiveMethod'],0);a.br(0x12,'preclear_squad_next')
-    gl(a,27);a.op(0x66,Q['squadEliminated']);a.br(0x11,'preclear_squad_next')
-    newarr(a,29);gl(a,27);gl(a,29);a.op(0x61,Q['squadUnits'])
-    a.mark('preclear_squad_next');a.op(0xc2,26)
-    a.mark('preclear_squad_guard');gl(a,26);gl(a,25);a.op(0x66,Q['length']);a.br(0x15,'preclear_squad_loop')
-    a.mark('prepare_team_next');a.op(0xc2,23)
-    a.mark('prepare_team_guard');gl(a,23);gl(a,18);a.op(0x66,Q['length']);a.br(0x15,'prepare_team_loop')
-
-    # This is the game's own start-turn activation logic.
-    gl(a,17);a.op(0x4f,Q['managerStartTurn'],0)
-    a.op(0x24,0);sl(a,36)
-    gl(a,34);a.op(0x24,8);a.op(0xa0);sl(a,35)
-    a.br(0x10,'select_guard')
-    a.mark('select_loop',back=True)
-    gl(a,17);a.op(0x46,Q['managerFindNextTeam'],0);sl(a,23)
-    gl(a,23);gl(a,18);a.op(0x66,Q['length']);a.br(0x18,'select_anomaly')
-    getarr(a,18,23,24)
-    gl(a,24);a.br(0x12,'select_anomaly')
-    gl(a,24);a.op(0x66,Q['teamSquads']);sl(a,25)
-    a.op(0x27);sl(a,33)
-    a.op(0x24,0);sl(a,26)
-    a.br(0x10,'eligible_guard')
-    a.mark('eligible_loop',back=True)
-    getarr(a,25,26,27)
-    gl(a,27);a.op(0x66,Q['squadEliminated']);a.br(0x11,'eligible_next')
-    gl(a,27);a.op(0x46,Q['squadInactiveMethod'],0);a.br(0x11,'eligible_next')
-    a.op(0x26);sl(a,33)
-    a.mark('eligible_next');a.op(0xc2,26)
-    a.mark('eligible_guard');gl(a,26);gl(a,25);a.op(0x66,Q['length']);a.br(0x15,'eligible_loop')
-    gl(a,33);a.br(0x12,'select_anomaly')
-    gl(a,17);a.op(0x46,Q['managerNext'],0);sl(a,31)
-    gl(a,31);a.br(0x12,'select_done')
-    gl(a,31);a.op(0x66,Q['squadI']);sl(a,27)
-    gl(a,27);a.op(0x46,Q['squadIsLocal'],0);a.br(0x11,'select_local')
-    gl(a,31);sl(a,9)
-    a.br(0x10,'select_done')
-    a.mark('select_local');a.op(0xc2,36)
-    a.mark('select_guard');gl(a,36);gl(a,35);a.br(0x15,'select_loop')
-    a.br(0x10,'select_done')
-    a.mark('select_anomaly')
-    pstr(a,'SCHEDULER ANOMALY: active team has no eligible squad')
-    setp(a,'predictionError',lambda:a.op(0x2c,b.s('SCHEDULER ANOMALY: active team has no eligible squad')))
-    a.mark('select_done')
-
-    # Restore every field touched by the preview before rendering or returning.
-    gl(a,17);a.op(0x66,Q['managerIndex']);gl(a,21);a.op(0x61,Q['value'])
-    a.op(0x24,0);sl(a,23)
-    a.br(0x10,'restore_team_guard')
-    a.mark('restore_team_loop',back=True)
-    getarr(a,19,23,37)
-    gl(a,37);a.op(0x24,0);a.op(0x66,Q['arr']);sl(a,24)
-    gl(a,24);gl(a,37);a.op(0x24,1);a.op(0x66,Q['arr']);a.op(0x61,Q['teamLastIndex'])
-    gl(a,24);gl(a,37);a.op(0x24,2);a.op(0x66,Q['arr']);a.op(0x61,Q['teamLastNumber'])
-    a.op(0xc2,23)
-    a.mark('restore_team_guard');gl(a,23);gl(a,19);a.op(0x66,Q['length']);a.br(0x15,'restore_team_loop')
-    a.op(0x24,0);sl(a,23)
-    a.br(0x10,'restore_squad_guard')
-    a.mark('restore_squad_loop',back=True)
-    getarr(a,20,23,37)
-    gl(a,37);a.op(0x24,0);a.op(0x66,Q['arr']);sl(a,27)
-    gl(a,27);gl(a,37);a.op(0x24,1);a.op(0x66,Q['arr']);a.op(0x61,Q['squadUnits'])
-    gl(a,27);gl(a,37);a.op(0x24,2);a.op(0x66,Q['arr']);a.op(0x61,Q['squadIndex'])
-    gl(a,27);gl(a,37);a.op(0x24,3);a.op(0x66,Q['arr']);a.op(0x61,Q['squadInactive'])
-    gl(a,27);gl(a,37);a.op(0x24,4);a.op(0x66,Q['arr']);a.op(0x61,Q['squadPlayerType'])
-    gl(a,27);gl(a,37);a.op(0x24,5);a.op(0x66,Q['arr']);a.op(0x61,Q['squadControllerProfile'])
-    a.op(0xc2,23)
-    a.mark('restore_squad_guard');gl(a,23);gl(a,20);a.op(0x66,Q['length']);a.br(0x15,'restore_squad_loop')
-    a.br(0x10,'prediction_done')
-    a.mark('no_scheduler')
-    a.op(0x20);sl(a,9)
-    a.mark('prediction_done')
-
-    # Put the exact next opponent first so it is always visible in the compact
-    # panel. This changes only the overlay's roster array.
-    gl(a,9);a.br(0x12,'no_reorder')
-    gl(a,5);gl(a,9);a.op(0x46,Q['indexOf'],1);sl(a,39)
-    gl(a,39);a.op(0x24,0);a.br(0x16,'already_first')
-    gl(a,39);a.op(0x24,0);a.br(0x15,'insert_first')
-    gl(a,5);gl(a,39);a.op(0x24,1);a.op(0x4f,Q['splice'],2);a.op(0x29)
-    a.mark('insert_first')
-    gl(a,5);gl(a,9);a.op(0x4f,Q['unshift'],1);a.op(0x29)
-    a.mark('already_first')
-    a.mark('no_reorder')
-
-    # Render clickable roster rows. A click toggles a preview-only fainted unit.
-    newarr(a,38);setp(a,'rowUnits',lambda:gl(a,38))
-    pstr(a,'OPPONENTS  [P]\n');sl(a,10)
-    prop(a,'predictionError');sl(a,6)
-    gl(a,6);a.br(0x12,'no_error_text')
-    gl(a,10);gl(a,6);a.op(0xa0);pstr(a,'\n');a.op(0xa0);sl(a,10)
-    a.mark('no_error_text')
+    gl(a,15);a.br(0x12,'scan_next')
+    gl(a,15);a.op(0x46,Q['isLocal'],0);a.br(0x11,'scan_next')
+    gl(a,5);gl(a,4);a.op(0x46,Q['indexOf'],1);a.b.extend(b'\x24\xff');a.br(0x14,'scan_next')
+    gl(a,5);gl(a,4);a.op(0x46,Q['push'],1);a.op(0x29)
+    a.mark('scan_next');a.op(0xc2,3)
+    a.mark('scan_guard');gl(a,3);gl(a,2);a.op(0x66,Q['length']);a.br(0x15,'scan')
+    # Update last seen opponent during their active turn. Do not mistake
+    # non-player summons/other teams for an opponent teammate.
+    gl(a,1);a.op(0x46,Q['localTurn'],0);a.br(0x11,'skip_active')
+    gl(a,1);a.op(0x66,Q['activeUnit']);sl(a,6)
+    gl(a,6);a.br(0x12,'skip_active')
+    gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x15,'skip_active')
+    setp(a,'last',lambda:gl(a,6))
+    a.mark('skip_active')
+    # next index = (last alive enemy's position + 1), wrapping. Keeping the
+    # original array also preserves position if last-seen character has died.
     gl(a,5);a.op(0x66,Q['length']);sl(a,12)
+    prop(a,'last');sl(a,6)
+    a.b.extend(b'\x24\xff');sl(a,7)
+    gl(a,6);a.br(0x12,'last_done')
+    gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);sl(a,7)
+    a.mark('last_done')
+    gl(a,7);a.op(0x24,1);a.op(0xa0);sl(a,13)
+    a.op(0x20);sl(a,9)
+    a.op(0x24,0);sl(a,14)
+    a.br(0x10,'next_guard')
+    a.mark('next_scan',back=True)
+    gl(a,13);gl(a,14);a.op(0xa0);sl(a,8)
+    gl(a,8);gl(a,12);a.br(0x15,'under_len')
+    gl(a,8);gl(a,12);a.op(0xa1);sl(a,8)
+    a.mark('under_len')
+    gl(a,5);gl(a,8);a.op(0x66,Q['arr']);sl(a,4)
+    gl(a,4);a.br(0x12,'next_continue')
+    gl(a,4);a.op(0x66,Q['disposedI']);a.br(0x11,'next_continue')
+    gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'next_continue')
+    gl(a,4);sl(a,9)
+    a.br(0x10,'next_done')
+    a.mark('next_continue');a.op(0xc2,14)
+    a.mark('next_guard');gl(a,14);gl(a,12);a.br(0x15,'next_scan')
+    a.mark('next_done')
+    # Build a small, strictly read-only multiline label. HP is the visible
+    # identity; object references are used internally to survive damage.
+    pstr(a,'ENEMY ORDER  [P]\n');sl(a,10)
     a.op(0x24,0);sl(a,3)
     a.op(0x24,0);sl(a,11)
     a.br(0x10,'text_guard')
     a.mark('text_loop',back=True)
-    getarr(a,5,3,4)
+    gl(a,5);gl(a,3);a.op(0x66,Q['arr']);sl(a,4)
     gl(a,4);a.br(0x12,'text_next')
     gl(a,4);a.op(0x66,Q['disposedI']);a.br(0x11,'text_next')
+    gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'text_next')
+    # Max 8 rows to stay inside the compact panel.
     gl(a,11);a.op(0x24,8);a.br(0x18,'text_done')
-    pusharr(a,38,4)
-    gl(a,22);gl(a,4);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x18,'is_excluded')
-    gl(a,4);gl(a,9);a.br(0x13,'is_next')
-    pstr(a,'  ');a.br(0x10,'prefix_done')
-    a.mark('is_next');pstr(a,'> ');a.br(0x10,'prefix_done')
-    a.mark('is_excluded');pstr(a,'x ')
-    a.mark('prefix_done');gl(a,10);a.op(0xa0)
+    gl(a,10);gl(a,4);gl(a,9);a.br(0x14,'not_next')
+    pstr(a,'> ');a.br(0x10,'got_prefix')
+    a.mark('not_next');pstr(a,'  ')
+    a.mark('got_prefix');a.op(0xa0)
     gl(a,11);a.op(0x24,1);a.op(0xa0);a.op(0x70);a.op(0xa0)
-    pstr(a,'. ');a.op(0xa0)
-    gl(a,4);a.op(0x66,Q['recordI']);sl(a,45)
-    gl(a,45);a.br(0x12,'use_id')
-    gl(a,45);a.op(0x66,Q['unitName']);sl(a,45)
-    gl(a,45);a.br(0x12,'use_id')
-    gl(a,10);gl(a,45);a.op(0xa0);sl(a,10)
-    a.br(0x10,'name_done')
-    a.mark('use_id')
-    gl(a,10);gl(a,4);a.op(0x46,Q['getId'],0);a.op(0x70);a.op(0xa0);sl(a,10)
-    a.mark('name_done')
-    gl(a,22);gl(a,4);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x18,'sim_fainted')
-    gl(a,10);pstr(a,'  ');a.op(0xa0)
+    pstr(a,'.  ');a.op(0xa0)
     gl(a,4);a.op(0x66,Q['hpI']);a.op(0x70);a.op(0xa0)
     pstr(a,' HP');a.op(0xa0)
-    gl(a,4);gl(a,9);a.br(0x14,'row_suffix_done')
+    gl(a,4);gl(a,9);a.br(0x14,'no_next_suffix')
     pstr(a,'  < NEXT');a.op(0xa0)
-    a.br(0x10,'row_suffix_done')
-    a.mark('sim_fainted')
-    gl(a,10);pstr(a,'  [SIMULATED FAINT]');a.op(0xa0)
-    a.mark('row_suffix_done')
-    pstr(a,'\n');a.op(0xa0);sl(a,10)
+    prop(a,'highlight');gl(a,11);a.op(0x24,18);a.op(0xa2)
+    a.op(0x24,26);a.op(0xa0);a.op(0x61,Q['y'])
+    prop(a,'highlight');a.op(0x26);a.op(0x61,Q['visible'])
+    a.mark('no_next_suffix');pstr(a,'\n');a.op(0xa0)
+    sl(a,10)
     a.op(0xc2,11)
     a.mark('text_next');a.op(0xc2,3)
     a.mark('text_guard');gl(a,3);gl(a,12);a.br(0x15,'text_loop')
     a.mark('text_done')
-    gl(a,11);a.op(0x24,0);a.br(0x14,'have_rows')
+    gl(a,11);a.op(0x24,0);a.br(0x14,'show')
     gl(a,10);pstr(a,'  No surviving opponents');a.op(0xa0);sl(a,10)
-    a.mark('have_rows')
-    prop(a,'lastText');gl(a,10);a.br(0x13,'text_unchanged')
-    # Recreate transparent touch hit-targets only when visible text/order changes.
-    prop(a,'rowQuads');sl(a,42)
-    gl(a,42);a.br(0x12,'no_old_quads')
-    a.op(0x24,0);sl(a,39)
-    a.br(0x10,'old_quad_guard')
-    a.mark('old_quad_loop',back=True)
-    getarr(a,42,39,43)
-    gl(a,43);a.op(0x26);a.op(0x4f,Q['removeFromParent'],1)
-    a.op(0xc2,39)
-    a.mark('old_quad_guard');gl(a,39);gl(a,42);a.op(0x66,Q['length']);a.br(0x15,'old_quad_loop')
-    a.mark('no_old_quads')
-    newarr(a,42);setp(a,'rowQuads',lambda:gl(a,42))
-    a.op(0x24,0);sl(a,39)
-    a.br(0x10,'new_quad_guard')
-    a.mark('new_quad_loop',back=True)
-    a.op(0x5d,Q['Quad']);a.op(0x24,232);a.op(0x24,20);a.op(0x2e,Q['bg']);a.op(0x4a,Q['Quad'],3);sl(a,43)
-    gl(a,43);a.op(0x24,0);a.op(0x61,Q['alpha'])
-    gl(a,43);a.op(0x26);a.op(0x61,Q['touchable'])
-    gl(a,43);a.op(0x24,7);a.op(0x61,Q['x'])
-    gl(a,43);a.op(0x24,21);gl(a,39);a.op(0x24,22);a.op(0xa2);a.op(0x61,Q['y'])
-    gl(a,43);a.op(0x60,Q['Event']);a.op(0x66,Q['touch'])
-    a.op(0x60,Q['mod']);a.op(0x66,Q['onRowTouch']);a.op(0x4f,Q['addEventListener'],2)
-    prop(a,'panel');gl(a,43);a.op(0x4f,Q['addChild'],1)
-    pusharr(a,42,43)
-    a.op(0xc2,39)
-    a.mark('new_quad_guard');gl(a,39);gl(a,11);a.br(0x15,'new_quad_loop')
+    a.mark('show')
+    prop(a,'lastText');gl(a,10);a.br(0x13,'done')
     setp(a,'lastText',lambda:gl(a,10))
     prop(a,'label');gl(a,10);a.op(0x61,Q['text'])
-    a.mark('text_unchanged')
-
-    # Menu highlight and world-space gold pointer both follow the native next unit.
-    gl(a,9);a.br(0x12,'no_highlight')
-    prop(a,'rowUnits');gl(a,9);a.op(0x46,Q['indexOf'],1);sl(a,39)
-    gl(a,39);a.op(0x24,0);a.br(0x15,'no_highlight')
-    prop(a,'highlight');a.op(0x24,21);gl(a,39);a.op(0x24,22);a.op(0xa2);a.op(0x61,Q['y'])
-    prop(a,'highlight');a.op(0x26);a.op(0x61,Q['visible'])
-    prop(a,'pointer');sl(a,48)
-    gl(a,48);a.br(0x12,'no_pointer')
-    gl(a,9);a.op(0x66,Q['unitClip']);sl(a,40)
-    gl(a,40);a.br(0x12,'no_pointer')
-    gl(a,40);gl(a,16);a.op(0x46,Q['getBounds'],1);sl(a,41)
-    gl(a,48);gl(a,41);a.op(0x66,Q['x']);gl(a,41);a.op(0x66,Q['width'])
-    a.op(0x24,2);a.op(0xa3);a.op(0xa0);a.op(0x24,12);a.op(0xa1);a.op(0x61,Q['x'])
-    gl(a,48);gl(a,41);a.op(0x66,Q['y']);a.op(0x24,26);a.op(0xa1);a.op(0x61,Q['y'])
-    gl(a,48);a.op(0x26);a.op(0x61,Q['visible'])
-    a.br(0x10,'done')
-    a.mark('no_highlight')
-    prop(a,'highlight');a.op(0x27);a.op(0x61,Q['visible'])
-    a.mark('no_pointer')
-    prop(a,'pointer');a.op(0x27);a.op(0x61,Q['visible'])
     a.br(0x10,'done')
     a.mark('remove')
     a.op(0x60,Q['mod']);a.op(0x4f,Q['hide'],0)
@@ -4176,36 +3924,12 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
     a.mark('done');a.op(0x47)
     refresh=a.out()
 
-
-    # onRowTouch(event): toggle a preview-only fainted unit; never mutate the game.
-    a=e.ASM();a.op(0xd0);a.op(0x30)
-    gl(a,1);a.op(0x66,Q['currentTarget']);sl(a,2)
-    gl(a,1);gl(a,2);a.op(0x60,Q['TouchPhase']);a.op(0x66,Q['ENDED'])
-    a.op(0x46,Q['getTouch'],2);sl(a,3)
-    gl(a,3);a.br(0x12,'done')
-    prop(a,'rowQuads');gl(a,2);a.op(0x46,Q['indexOf'],1);sl(a,4)
-    gl(a,4);a.op(0x24,0);a.br(0x15,'done')
-    prop(a,'rowUnits');gl(a,4);a.op(0x66,Q['arr']);sl(a,5)
-    prop(a,'excluded');sl(a,6)
-    gl(a,6);gl(a,5);a.op(0x46,Q['indexOf'],1);sl(a,7)
-    gl(a,7);a.op(0x24,0);a.br(0x15,'add')
-    gl(a,6);gl(a,7);a.op(0x24,1);a.op(0x4f,Q['splice'],2);a.op(0x29)
-    a.br(0x10,'refresh')
-    a.mark('add')
-    gl(a,6);gl(a,5);a.op(0x4f,Q['push'],1);a.op(0x29)
-    a.mark('refresh')
-    setp(a,'lastText',lambda:a.op(0x20))
-    a.op(0x60,Q['mod']);a.op(0x4f,Q['refresh'],0)
-    gl(a,1);a.op(0x4f,Q['stopPropagation'],0)
-    a.mark('done');a.op(0x47)
-    touch=a.out()
     methods=[(0,Q['void'],[]),(0,Q['void'],[]),(0,Q['void'],[]),
              (1,Q['Boolean'],[Q['Object']]),(1,Q['Boolean'],[Q['Object']]),
-             (0,Q['void'],[]),(1,Q['void'],[Q['Object']]),(0,Q['void'],[]),
-             (1,Q['void'],[Q['Object']])]
+             (0,Q['void'],[]),(1,Q['void'],[Q['Object']]),(0,Q['void'],[])]
     codes=[(iinit,2,1,4,5),(cinit,1,1,3,4),(scriptinit,3,1,1,3),
-           (12 and down,16,10,3,4),(up,3,2,3,4),(hide,5,1,3,4),
-           (frame,2,2,3,4),(refresh,24,50,3,4),(touch,8,8,3,4)]
+           (down,12,8,3,4),(up,3,2,3,4),(hide,3,1,3,4),
+           (frame,2,2,3,4),(refresh,14,17,3,4)]
     output=bytearray(b.constants());output+=e.vu(len(methods))
     for argc,ret,args in methods:
         output+=e.vu(argc)+e.vu(ret)
@@ -4213,14 +3937,12 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
         output+=e.vu(0)+b'\0'
     output+=e.vu(0)  # metadata
     output+=e.vu(1)+e.vu(Q['mod'])+e.vu(Q['Object'])+b'\0'+e.vu(0)+e.vu(0)+e.vu(0)
-    output+=e.vu(1)+e.vu(20)  # 14 slots + 6 static methods
+    output+=e.vu(1)+e.vu(14)  # 9 slots + 5 static methods
     for name,typeq in [('panel',Q['Object']),('label',Q['Object']),('shown',Q['Boolean']),
         ('held',Q['Boolean']),('known',Q['Object']),('last',Q['Object']),
-        ('battleScreen',Q['Object']),('lastText',Q['String']),('highlight',Q['Object']),
-        ('pointer',Q['Object']),('excluded',Q['Object']),('rowUnits',Q['Object']),
-        ('rowQuads',Q['Object']),('predictionError',Q['String'])]:
+        ('battleScreen',Q['Object']),('lastText',Q['String']),('highlight',Q['Object'])]:
         output+=e.vu(Q[name])+b'\0'+e.vu(0)+e.vu(typeq)+e.vu(0)
-    for i,name in [(3,'onKeyDown'),(4,'onKeyUp'),(5,'hide'),(6,'onFrame'),(7,'refresh'),(8,'onRowTouch')]:
+    for i,name in [(3,'onKeyDown'),(4,'onKeyUp'),(5,'hide'),(6,'onFrame'),(7,'refresh')]:
         output+=e.vu(Q[name])+b'\1'+e.vu(0)+e.vu(i)
     output+=e.vu(1)+e.vu(2)+e.vu(1)+e.vu(Q['mod'])+b'\4'+e.vu(1)+e.vu(0)
     output+=e.vu(len(codes))
@@ -4228,14 +3950,12 @@ def _build_opponent_turn_order_abc_v2(e, *, legacy_cached_text=False):
         output+=(e.vu(i)+e.vu(stack)+e.vu(localcount)+e.vu(idepth)+e.vu(mdepth)+
                  e.vu(len(code))+code+e.vu(0)+e.vu(0))
     result=bytes(output);parsed=e.ABC(result)
-    assert len(parsed.methods)==9 and len(parsed.bodies)==9
+    assert len(parsed.methods)==8 and len(parsed.bodies)==8
     assert parsed.mname(parsed.instances[0]['name'])=='wormixmod::OpponentTurnOrder'
     assert all(parsed.bodies[i]['code']==codes[i][0] for i in range(8))
     return result,{'mod_class':'wormixmod::OpponentTurnOrder', 'mode':'read-only',
         'display':'live opponent HP order, next surviving character marked',
-        'source':'native SquadManager._-m1v after reversible next-turn snapshot', 'methods':9, 'runtime_tested':False}
-
-
+        'source':'live game master squads/units', 'methods':8}
 
 
 def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
@@ -4250,9 +3970,9 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
     raw,sig=engine.unpack_swf(swf)
     tags=list(engine.swf_tag_records(raw))
     wanted,details=_build_opponent_turn_order_abc(engine)
-    # Recognize only the two previous verified P overlays for a safe upgrade.
-    previous_v2,_=_build_opponent_turn_order_abc_v2(engine)
-    previous_v1,_=_build_opponent_turn_order_abc_v2(engine, legacy_cached_text=True)
+    # Build the exact previous P overlay for an explicit, fingerprinted
+    # upgrade. Never overwrite unrecognized third-party overlay code.
+    previous,_=_build_opponent_turn_order_abc(engine, legacy_cached_text=True)
     ptag=b'OpponentTurnOrderMod\0'
     extra=[];games=[];oldmod=[]
     for k,s,ds,end in tags:
@@ -4266,7 +3986,7 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
         raise ValueError('P patch requires exactly one game ABC and existing O/Q opponent arsenal overlay')
     if not extra and not oldmod[0][3]==_build_dual_arsenal_abc(engine)[0]:
         raise ValueError('P patch requires installed v10 Q/O overlay. Apply --arsenal-q-only first.')
-    if extra and extra[0][3] not in (wanted,previous_v1,previous_v2):
+    if extra and extra[0][3] not in (wanted,previous):
         raise ValueError('Existing P overlay differs from verified v1/v2 implementations; no overwrite')
     gs,ge,gprefix,gabc=games[0]
     a=engine.ABC(gabc)
@@ -4364,7 +4084,7 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
         mods.append((gs,ge,engine.swf_tag(82,gprefix+bytes(patched))))
     if not extra:
         mods.append((gs,gs,engine.swf_tag(82,b'\x00\x00\x00\x00'+ptag+wanted)))
-    elif extra and extra[0][3] != wanted:
+    elif extra[0][3] == previous and previous != wanted:
         ps,pe,prefix,_=extra[0]
         mods.append((ps,pe,engine.swf_tag(82,prefix+wanted)))
     output=bytearray(raw)
@@ -4388,11 +4108,11 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
             assert body==wanted;count+=1
     assert count==1
     return result,{'status':'static-pass','feature':'P opponent HP turn-order overlay',
-        'upgrade':('v1/v2-to-v3-native-scheduler' if extra and extra[0][3]!=wanted else state[0]),
+        'upgrade':('v1-to-v2-text-cache-reset' if extra and extra[0][3]==previous and previous!=wanted else state[0]),
         'modified_methods':list(('keyDownHandler','keyUpHandler') if replacements else ()),
         'new_DoABC':not bool(extra), 'other_assets_preserved':True,
         'output_sha256':hashlib.sha256(result).hexdigest(),'runtime_tested':False,
-        'prediction':'native SquadManager._-m1v after reversible disposed-cleanup and _-21i snapshot'}
+        'prediction':'round-robin squad order inferred from live roster; resync on observed enemy turns'}
 
 
 def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compression='keep'):
@@ -4445,7 +4165,7 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
     print('PASS: Q self-arsenal preview off-turn; native Q selection on-turn')
     # Stage 6: P toggles a small, read-only opponent HP move-order panel.
     current,p_report=patch_opponent_turn_order_p(current,'keep',engine=opponent)
-    print('PASS: P native scheduler preview, golden pointer and hypothetical fainting')
+    print('PASS: P opponent HP turn order, next-actor prediction and fainted removal')
     # Stage 7: the native bag screen must never select a weapon or pause timers
     # when a read-only O/Q overlay is attached during PvP turn transitions.
     current,bag_report=patch_readonly_bag_lifecycle(current,'keep',engine=opponent)
@@ -4490,7 +4210,7 @@ def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compre
         'output_bytes':len(current), 'smooth_speed_deg_s':103.5,
         'shift_speed_deg_s':18,'A_D_degrees':'30 or 22.5 per original girder property',
         'O':'read-only opponent arsenal', 'Q':'self arsenal read-only on opponent move / native selectable on own move',
-        'P':'native scheduler preview with golden pointer and reversible hypothetical fainting',
+        'P':'opponent live HP move-order panel, next mover highlighted, fainted hidden',
         '0':'instant charge and release',
         'login_bin_applied':login_bin is not None,
         'other_swf_tags_preserved':True,'runtime_tested':False,
