@@ -30,6 +30,8 @@ def build_predictor_abc(e):
         'Quad':q('starling.display','Quad'),
         'SortingLayer':q('ru.pragmatix.wormix.scene','SortingLayer'),
         'squadI':q('ru.pragmatix.wormix.objects:IUnit','squad'),
+        'unitX':q('ru.pragmatix.wormix.objects:IUnit','x'),
+        'unitY':q('ru.pragmatix.wormix.objects:IUnit','y'),
         'arraySplice':q('','splice'),
         'vectorSplice':q('http://adobe.com/AS3/2006/builtin','splice'),
         'vectorIndexOf':q('http://adobe.com/AS3/2006/builtin','indexOf'),
@@ -348,8 +350,8 @@ def build_predictor_abc(e):
     setp(a,'arrow',lambda:gl(a,2))
     gl(a,3);prop(a,'arrow');a.op(0x60,Q['SortingLayer']);a.op(0x66,Q['POINTERS_LAYER']);a.op(0x4f,Q['addElementToCertainSortingLayer'],2)
     a.mark('position')
-    prop(a,'arrow');gl(a,1);a.op(0x66,Q['x']);a.op(0x61,Q['x'])
-    prop(a,'arrow');gl(a,1);a.op(0x66,Q['y']);pbyte(a,70);a.op(0xa1);a.op(0x61,Q['y'])
+    prop(a,'arrow');gl(a,1);a.op(0x66,Q['unitX']);a.op(0x61,Q['x'])
+    prop(a,'arrow');gl(a,1);a.op(0x66,Q['unitY']);pbyte(a,70);a.op(0xa1);a.op(0x61,Q['y'])
     a.br(0x10,'done')
     a.mark('remove')
     prop(a,'arrow');a.br(0x12,'done')
