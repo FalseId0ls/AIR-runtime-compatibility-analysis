@@ -6,7 +6,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 import arena_patch_all_fixed as patcher
-from p_menu_exact import build_predictor_abc
+from arena_patch_all_fixed import build_predictor_abc
 
 engine = patcher._import_engine(patcher._OPPONENT_SOURCE, "p_menu_v3_static_test")
 
@@ -143,3 +143,10 @@ for kind, start, data_start, end in engine.swf_tag_records(raw):
 assert p_count == 1 and predictor_count == 1
 
 print("P v3 DoABC construction and synthetic SWF patch integration passed.")
+
+# Verify repeat application does not stack a second P overlay.
+again, again_report = patcher.patch_opponent_turn_order_p(patched_swf, engine=engine)
+assert again == patched_swf
+assert again_report["upgrade"] == "already-v3"
+assert callable(patcher.patch_cloaked_guardian)
+print("Unified patcher exports P and Guardian and P reapplication is byte-identical.")
