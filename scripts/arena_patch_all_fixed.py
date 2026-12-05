@@ -4018,28 +4018,35 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
     """
     if engine is None:
         engine=_import_engine(_OPPONENT_SOURCE,'arena_opponent_turn_order_p')
+    from p_menu_exact import build_predictor_abc
     import struct,zlib,hashlib
     raw,sig=engine.unpack_swf(swf)
     tags=list(engine.swf_tag_records(raw))
-    wanted,details=_build_opponent_turn_order_abc(engine)
-    # Build the exact previous P overlay for an explicit, fingerprinted
-    # upgrade. Never overwrite unrecognized third-party overlay code.
-    previous,_=_build_opponent_turn_order_abc(engine, legacy_cached_text=True)
+    wanted,details=_build_opponent_turn_order_abc(engine,use_predictor=True)
+    # Keep byte-exact fingerprints for the two prior P overlays. Only upgrade
+    # these known versions; refuse unknown third-party DoABC payloads.
+    previous_v2,_=_build_opponent_turn_order_abc(engine)
+    previous_v1,_=_build_opponent_turn_order_abc(engine,legacy_cached_text=True)
+    predictor_wanted,predictor_details=build_predictor_abc(engine)
     ptag=b'OpponentTurnOrderMod\0'
-    extra=[];games=[];oldmod=[]
+    predtag=b'OpponentTurnOrderPredictorMod\0'
+    extra=[];predictors=[];games=[];oldmod=[]
     for k,s,ds,end in tags:
         if k!=82:continue
         prefix,body=engine.doabc_parts(bytes(raw[ds:end]))
         if prefix.endswith(ptag):extra.append((s,end,prefix,body))
+        elif prefix.endswith(predtag):predictors.append((s,end,prefix,body))
         elif prefix.endswith(engine.MOD_TAG_NAME):oldmod.append((s,end,prefix,body))
         elif engine.method_in_class(engine.ABC(body),engine.KEY_CLASS,'keyDownHandler',False) is not None:
             games.append((s,end,prefix,body))
-    if len(games)!=1 or len(oldmod)!=1 or len(extra)>1:
-        raise ValueError('P patch requires exactly one game ABC and existing O/Q opponent arsenal overlay')
+    if len(games)!=1 or len(oldmod)!=1 or len(extra)>1 or len(predictors)>1:
+        raise ValueError('P patch requires one game ABC, one O/Q overlay, and at most one P/predictor DoABC')
     if not extra and not oldmod[0][3]==_build_dual_arsenal_abc(engine)[0]:
         raise ValueError('P patch requires installed v10 Q/O overlay. Apply --arsenal-q-only first.')
-    if extra and extra[0][3] not in (wanted,previous):
+    if extra and extra[0][3] not in (wanted,previous_v1,previous_v2):
         raise ValueError('Existing P overlay differs from verified v1/v2 implementations; no overwrite')
+    if predictors and predictors[0][3] != predictor_wanted:
+        raise ValueError('Existing P predictor helper differs from the verified implementation; no overwrite')
     gs,ge,gprefix,gabc=games[0]
     a=engine.ABC(gabc)
     # Reuse the installed public method names, and append the one QName for
@@ -4136,9 +4143,11 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
         mods.append((gs,ge,engine.swf_tag(82,gprefix+bytes(patched))))
     if not extra:
         mods.append((gs,gs,engine.swf_tag(82,b'\x00\x00\x00\x00'+ptag+wanted)))
-    elif extra[0][3] == previous and previous != wanted:
+    elif extra[0][3] != wanted:
         ps,pe,prefix,_=extra[0]
         mods.append((ps,pe,engine.swf_tag(82,prefix+wanted)))
+    if not predictors:
+        mods.append((gs,gs,engine.swf_tag(82,b'\x00\x00\x00\x00'+predtag+predictor_wanted)))
     output=bytearray(raw)
     for s,end,data in sorted(mods,key=lambda x:(x[0],x[1]),reverse=True):
         output[s:end]=data
@@ -4152,19 +4161,27 @@ def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
     before=[bytes(raw[s:end]) for k,s,ds,end in tags if k!=82]
     after=[bytes(restored[s:end]) for k,s,ds,end in rt if k!=82]
     assert before==after,'Non-ABC resources unexpectedly changed'
-    count=0
+    count=0;predictor_count=0
     for k,s,ds,end in rt:
         if k!=82:continue
         prefix,body=engine.doabc_parts(restored[ds:end])
         if prefix.endswith(ptag):
             assert body==wanted;count+=1
-    assert count==1
-    return result,{'status':'static-pass','feature':'P opponent HP turn-order overlay',
-        'upgrade':('v1-to-v2-text-cache-reset' if extra and extra[0][3]==previous and previous!=wanted else state[0]),
+        elif prefix.endswith(predtag):
+            assert body==predictor_wanted;predictor_count+=1
+    assert count==1 and predictor_count==1
+    if not extra:upgrade='new-v3'
+    elif extra[0][3]==previous_v1:upgrade='v1-to-v3'
+    elif extra[0][3]==previous_v2:upgrade='v2-to-v3'
+    else:upgrade='already-v3'
+    return result,{'status':'static-pass','feature':'P exact game scheduler + tap-to-simulate-faint + gold next-opponent arrow',
+        'upgrade':upgrade,
         'modified_methods':list(('keyDownHandler','keyUpHandler') if replacements else ()),
-        'new_DoABC':not bool(extra), 'other_assets_preserved':True,
+        'new_DoABC':not bool(extra), 'new_predictor_DoABC':not bool(predictors),
+        'other_assets_preserved':True,
         'output_sha256':hashlib.sha256(result).hexdigest(),'runtime_tested':False,
-        'prediction':'round-robin squad order inferred from live roster; resync on observed enemy turns'}
+        'prediction':'calls original SquadManager._-m1v() used by GameMaster._-C1b; skips local actors and restores all temporary state',
+        'simulation':'tap an opponent row to remove that unit from a temporary post-finalize roster; tap again to restore'}
 
 
 def patch_all(source: bytes, *, compatible_variant=False, login_bin=None, compression='keep'):
