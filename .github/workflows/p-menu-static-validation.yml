@@ -26,3 +26,10 @@ jobs:
             scripts/test_p_menu_exact.py
       - name: Build and parse P v3 DoABC blocks
         run: python scripts/test_p_menu_exact.py
+      - name: Package patcher sources for external SWF verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: p-menu-source
+          path: |
+            scripts/arena_patch_all_fixed.py
+            scripts/p_menu_exact.py
