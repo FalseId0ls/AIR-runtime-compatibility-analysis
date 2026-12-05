@@ -3693,6 +3693,8 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False, use_predictor
     Q['Application']=q('','Application')
     if use_predictor:
         Q['Predictor']=q('wormixmod','OpponentTurnOrderPredictor')
+        for name in ('init','reset','beginRows','registerRow','isSimDead','predictNext','updateArrow','warning'):
+            Q[name]=q('',name)
     Q['screenConst']=q('ru.pragmatix.wormix.gui.screen','_-FR')
     Q['Singletons']=q('ru.pragmatix.wormix.controller','Singletons')
     Q['services']=q('','_-t');Q['gameMaster']=q('','gameMaster')
