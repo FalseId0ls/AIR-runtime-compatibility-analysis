@@ -3678,7 +3678,7 @@ def patch_self_arsenal_q(swf:bytes,compression='keep',engine=None):
 # Data comes from the existing game master & live unit roster. It does not
 # read/write multiplayer packets, change turn selection, or manipulate units.
 
-def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
+def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False, use_predictor=False):
     """Create P overlay; legacy flag builds exact old bytes for safe upgrades."""
     b=e.Builder();q=b.q
     Q={key:q('',key) for key in ('Object','void','Boolean','int','String',
@@ -3691,6 +3691,8 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
         'Application':q('ru.pragmatix.wormix.controller','Application')})
     # Application resides in a different package in the existing O/Q overlay.
     Q['Application']=q('','Application')
+    if use_predictor:
+        Q['Predictor']=q('wormixmod','OpponentTurnOrderPredictor')
     Q['screenConst']=q('ru.pragmatix.wormix.gui.screen','_-FR')
     Q['Singletons']=q('ru.pragmatix.wormix.controller','Singletons')
     Q['services']=q('','_-t');Q['gameMaster']=q('','gameMaster')
@@ -3729,6 +3731,8 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     # references while toggled off so the next move remains predictable.
     a=e.ASM();a.op(0xd0);a.op(0x30)
     setp(a,'shown',lambda:a.op(0x27))
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);a.op(0x4f,Q['hide'],0)
     # A freshly rebuilt TextField starts empty. Invalidate its previous
     # contents so refresh() always paints text on the next P toggle.
     if not legacy_cached_text:
@@ -3767,6 +3771,8 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     setp(a,'known',lambda:a.op(0x20))
     setp(a,'last',lambda:a.op(0x20))
     setp(a,'battleScreen',lambda:gl(a,2))
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);a.op(0x4f,Q['reset'],0)
     a.mark('same_screen')
     a.op(0x5d,Q['Sprite']);a.op(0x4a,Q['Sprite'],0);sl(a,3)
     gl(a,3);a.op(0x27);a.op(0x61,Q['touchable'])
@@ -3793,6 +3799,8 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     gl(a,3);gl(a,6);a.op(0x4f,Q['addChild'],1)
     gl(a,2);gl(a,3);a.op(0x4f,Q['addChild'],1)
     setp(a,'panel',lambda:gl(a,3))
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);gl(a,3);a.op(0x4f,Q['init'],1)
     setp(a,'label',lambda:gl(a,6))
     setp(a,'shown',lambda:a.op(0x26))
     # Attach Starling frame callback to the visible sprite (not a global tick).
@@ -3814,6 +3822,8 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     a=e.ASM();a.op(0xd0);a.op(0x30)
     prop(a,'shown');a.br(0x12,'done')
     prop(a,'label');a.br(0x12,'done')
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);a.op(0x4f,Q['beginRows'],0)
     prop(a,'highlight');a.op(0x27);a.op(0x61,Q['visible'])
     a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.br(0x12,'remove')
     a.op(0x60,Q['Application']);a.op(0x66,Q['screenNavigator']);a.op(0x66,Q['activeScreenID'])
@@ -3843,43 +3853,53 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     gl(a,5);gl(a,4);a.op(0x46,Q['push'],1);a.op(0x29)
     a.mark('scan_next');a.op(0xc2,3)
     a.mark('scan_guard');gl(a,3);gl(a,2);a.op(0x66,Q['length']);a.br(0x15,'scan')
-    # Update last seen opponent during their active turn. Do not mistake
-    # non-player summons/other teams for an opponent teammate.
-    gl(a,1);a.op(0x46,Q['localTurn'],0);a.br(0x11,'skip_active')
-    gl(a,1);a.op(0x66,Q['activeUnit']);sl(a,6)
-    gl(a,6);a.br(0x12,'skip_active')
-    gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x15,'skip_active')
-    setp(a,'last',lambda:gl(a,6))
-    a.mark('skip_active')
-    # next index = (last alive enemy's position + 1), wrapping. Keeping the
-    # original array also preserves position if last-seen character has died.
-    gl(a,5);a.op(0x66,Q['length']);sl(a,12)
-    prop(a,'last');sl(a,6)
-    a.b.extend(b'\x24\xff');sl(a,7)
-    gl(a,6);a.br(0x12,'last_done')
-    gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);sl(a,7)
-    a.mark('last_done')
-    gl(a,7);a.op(0x24,1);a.op(0xa0);sl(a,13)
-    a.op(0x20);sl(a,9)
-    a.op(0x24,0);sl(a,14)
-    a.br(0x10,'next_guard')
-    a.mark('next_scan',back=True)
-    gl(a,13);gl(a,14);a.op(0xa0);sl(a,8)
-    gl(a,8);gl(a,12);a.br(0x15,'under_len')
-    gl(a,8);gl(a,12);a.op(0xa1);sl(a,8)
-    a.mark('under_len')
-    gl(a,5);gl(a,8);a.op(0x66,Q['arr']);sl(a,4)
-    gl(a,4);a.br(0x12,'next_continue')
-    gl(a,4);a.op(0x66,Q['disposedI']);a.br(0x11,'next_continue')
-    gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'next_continue')
-    gl(a,4);sl(a,9)
-    a.br(0x10,'next_done')
-    a.mark('next_continue');a.op(0xc2,14)
-    a.mark('next_guard');gl(a,14);gl(a,12);a.br(0x15,'next_scan')
-    a.mark('next_done')
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);gl(a,1);a.op(0x46,Q['predictNext'],1);sl(a,9)
+        a.op(0x60,Q['Predictor']);gl(a,9);a.op(0x4f,Q['updateArrow'],1)
+    else:
+        # Update last seen opponent during their active turn. Do not mistake
+        # non-player summons/other teams for an opponent teammate.
+        gl(a,1);a.op(0x46,Q['localTurn'],0);a.br(0x11,'skip_active')
+        gl(a,1);a.op(0x66,Q['activeUnit']);sl(a,6)
+        gl(a,6);a.br(0x12,'skip_active')
+        gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);a.op(0x24,0);a.br(0x15,'skip_active')
+        setp(a,'last',lambda:gl(a,6))
+        a.mark('skip_active')
+        # next index = (last alive enemy's position + 1), wrapping. Keeping the
+        # original array also preserves position if last-seen character has died.
+        gl(a,5);a.op(0x66,Q['length']);sl(a,12)
+        prop(a,'last');sl(a,6)
+        a.b.extend(b'\x24\xff');sl(a,7)
+        gl(a,6);a.br(0x12,'last_done')
+        gl(a,5);gl(a,6);a.op(0x46,Q['indexOf'],1);sl(a,7)
+        a.mark('last_done')
+        gl(a,7);a.op(0x24,1);a.op(0xa0);sl(a,13)
+        a.op(0x20);sl(a,9)
+        a.op(0x24,0);sl(a,14)
+        a.br(0x10,'next_guard')
+        a.mark('next_scan',back=True)
+        gl(a,13);gl(a,14);a.op(0xa0);sl(a,8)
+        gl(a,8);gl(a,12);a.br(0x15,'under_len')
+        gl(a,8);gl(a,12);a.op(0xa1);sl(a,8)
+        a.mark('under_len')
+        gl(a,5);gl(a,8);a.op(0x66,Q['arr']);sl(a,4)
+        gl(a,4);a.br(0x12,'next_continue')
+        gl(a,4);a.op(0x66,Q['disposedI']);a.br(0x11,'next_continue')
+        gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'next_continue')
+        gl(a,4);sl(a,9)
+        a.br(0x10,'next_done')
+        a.mark('next_continue');a.op(0xc2,14)
+        a.mark('next_guard');gl(a,14);gl(a,12);a.br(0x15,'next_scan')
+        a.mark('next_done')
     # Build a small, strictly read-only multiline label. HP is the visible
     # identity; object references are used internally to survive damage.
-    pstr(a,'ENEMY ORDER  [P]\n');sl(a,10)
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);a.op(0x66,Q['warning']);a.br(0x12,'normal_header')
+        pstr(a,'ENEMY ORDER [P]  ENGINE EDGE\\n');sl(a,10);a.br(0x10,'header_done')
+        a.mark('normal_header');pstr(a,'ENEMY ORDER [P]  TAP=OUT/UNDO\\n');sl(a,10)
+        a.mark('header_done')
+    else:
+        pstr(a,'ENEMY ORDER  [P]\\n');sl(a,10)
     a.op(0x24,0);sl(a,3)
     a.op(0x24,0);sl(a,11)
     a.br(0x10,'text_guard')
@@ -3887,23 +3907,48 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     gl(a,5);gl(a,3);a.op(0x66,Q['arr']);sl(a,4)
     gl(a,4);a.br(0x12,'text_next')
     gl(a,4);a.op(0x66,Q['disposedI']);a.br(0x11,'text_next')
-    gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'text_next')
+    if not use_predictor:
+        gl(a,4);a.op(0x66,Q['hpI']);a.op(0x24,0);a.br(0x16,'text_next')
     # Max 8 rows to stay inside the compact panel.
     gl(a,11);a.op(0x24,8);a.br(0x18,'text_done')
-    gl(a,10);gl(a,4);gl(a,9);a.br(0x14,'not_next')
-    pstr(a,'> ');a.br(0x10,'got_prefix')
-    a.mark('not_next');pstr(a,'  ')
-    a.mark('got_prefix');a.op(0xa0)
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);gl(a,4);a.op(0x4f,Q['registerRow'],1)
+        a.op(0x60,Q['Predictor']);gl(a,4);a.op(0x46,Q['isSimDead'],1);sl(a,17)
+    if use_predictor:
+        gl(a,17);a.br(0x11,'sim_prefix')
+        gl(a,10);gl(a,4);gl(a,9);a.br(0x14,'not_next')
+        pstr(a,'> ');a.br(0x10,'got_prefix')
+        a.mark('not_next');pstr(a,'  ');a.br(0x10,'got_prefix')
+        a.mark('sim_prefix');pstr(a,'x ')
+        a.mark('got_prefix');a.op(0xa0)
+    else:
+        gl(a,10);gl(a,4);gl(a,9);a.br(0x14,'not_next')
+        pstr(a,'> ');a.br(0x10,'got_prefix')
+        a.mark('not_next');pstr(a,'  ')
+        a.mark('got_prefix');a.op(0xa0)
     gl(a,11);a.op(0x24,1);a.op(0xa0);a.op(0x70);a.op(0xa0)
     pstr(a,'.  ');a.op(0xa0)
     gl(a,4);a.op(0x66,Q['hpI']);a.op(0x70);a.op(0xa0)
     pstr(a,' HP');a.op(0xa0)
-    gl(a,4);gl(a,9);a.br(0x14,'no_next_suffix')
-    pstr(a,'  < NEXT');a.op(0xa0)
-    prop(a,'highlight');gl(a,11);a.op(0x24,18);a.op(0xa2)
-    a.op(0x24,26);a.op(0xa0);a.op(0x61,Q['y'])
-    prop(a,'highlight');a.op(0x26);a.op(0x61,Q['visible'])
-    a.mark('no_next_suffix');pstr(a,'\n');a.op(0xa0)
+    if use_predictor:
+        gl(a,17);a.br(0x11,'sim_suffix')
+        gl(a,4);gl(a,9);a.br(0x14,'no_next_suffix')
+        pstr(a,'  < NEXT');a.op(0xa0)
+        prop(a,'highlight');gl(a,11);a.op(0x24,18);a.op(0xa2)
+        a.op(0x24,26);a.op(0xa0);a.op(0x61,Q['y'])
+        prop(a,'highlight');a.op(0x26);a.op(0x61,Q['visible'])
+        a.br(0x10,'no_next_suffix')
+        a.mark('sim_suffix');pstr(a,'  [SIM OUT]');a.op(0xa0)
+        a.br(0x10,'no_next_suffix')
+        a.mark('no_next_suffix')
+    else:
+        gl(a,4);gl(a,9);a.br(0x14,'no_next_suffix')
+        pstr(a,'  < NEXT');a.op(0xa0)
+        prop(a,'highlight');gl(a,11);a.op(0x24,18);a.op(0xa2)
+        a.op(0x24,26);a.op(0xa0);a.op(0x61,Q['y'])
+        prop(a,'highlight');a.op(0x26);a.op(0x61,Q['visible'])
+        a.mark('no_next_suffix');pstr(a,'\n');a.op(0xa0)
+    pstr(a,'\\n');a.op(0xa0)
     sl(a,10)
     a.op(0xc2,11)
     a.mark('text_next');a.op(0xc2,3)
@@ -3921,15 +3966,19 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     setp(a,'known',lambda:a.op(0x20))
     setp(a,'last',lambda:a.op(0x20))
     setp(a,'battleScreen',lambda:a.op(0x20))
+    if use_predictor:
+        a.op(0x60,Q['Predictor']);a.op(0x4f,Q['reset'],0)
     a.mark('done');a.op(0x47)
     refresh=a.out()
 
     methods=[(0,Q['void'],[]),(0,Q['void'],[]),(0,Q['void'],[]),
              (1,Q['Boolean'],[Q['Object']]),(1,Q['Boolean'],[Q['Object']]),
              (0,Q['void'],[]),(1,Q['void'],[Q['Object']]),(0,Q['void'],[])]
+    refresh_stack=16 if use_predictor else 14
+    refresh_locals=18 if use_predictor else 17
     codes=[(iinit,2,1,4,5),(cinit,1,1,3,4),(scriptinit,3,1,1,3),
            (down,12,8,3,4),(up,3,2,3,4),(hide,3,1,3,4),
-           (frame,2,2,3,4),(refresh,14,17,3,4)]
+           (frame,2,2,3,4),(refresh,refresh_stack,refresh_locals,3,4)]
     output=bytearray(b.constants());output+=e.vu(len(methods))
     for argc,ret,args in methods:
         output+=e.vu(argc)+e.vu(ret)
@@ -3953,9 +4002,12 @@ def _build_opponent_turn_order_abc(e, *, legacy_cached_text=False):
     assert len(parsed.methods)==8 and len(parsed.bodies)==8
     assert parsed.mname(parsed.instances[0]['name'])=='wormixmod::OpponentTurnOrder'
     assert all(parsed.bodies[i]['code']==codes[i][0] for i in range(8))
-    return result,{'mod_class':'wormixmod::OpponentTurnOrder', 'mode':'read-only',
+    details={'mod_class':'wormixmod::OpponentTurnOrder', 'mode':'read-only',
         'display':'live opponent HP order, next surviving character marked',
         'source':'live game master squads/units', 'methods':8}
+    if use_predictor:
+        details.update({'version':'P-v3-exact-scheduler','prediction':'calls original GameMaster/SquadManager scheduler with temporary filtered unit vectors; restores all cursors and vectors','interaction':'tap an opponent row to simulate faint; tap again to restore','arrow':'persistent gold arrow above predicted next opponent','runtime_tested':False})
+    return result,details
 
 
 def patch_opponent_turn_order_p(swf:bytes,compression='keep',engine=None):
