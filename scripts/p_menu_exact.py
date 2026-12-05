@@ -30,7 +30,9 @@ def build_predictor_abc(e):
         'Quad':q('starling.display','Quad'),
         'SortingLayer':q('ru.pragmatix.wormix.scene','SortingLayer'),
         'squadI':q('ru.pragmatix.wormix.objects:IUnit','squad'),
-        'splice':q('http://adobe.com/AS3/2006/builtin','splice'),
+        'arraySplice':q('','splice'),
+        'vectorSplice':q('http://adobe.com/AS3/2006/builtin','splice'),
+        'vectorIndexOf':q('http://adobe.com/AS3/2006/builtin','indexOf'),
         'Array':q('','Array'),
     })
     arr=b.runtime()
@@ -138,7 +140,7 @@ def build_predictor_abc(e):
     a.mark('has_sim')
     prop(a,'simDead');gl(a,5);a.op(0x46,Q['indexOf'],1);sl(a,6)
     gl(a,6);pbyte(a,0);a.br(0x15,'add_sim')
-    prop(a,'simDead');gl(a,6);pbyte(a,1);a.op(0x4f,Q['splice'],2)
+    prop(a,'simDead');gl(a,6);pbyte(a,1);a.op(0x4f,Q['arraySplice'],2)
     a.br(0x10,'refresh')
     a.mark('add_sim')
     prop(a,'simDead');gl(a,5);a.op(0x4f,Q['push'],1)
@@ -197,9 +199,9 @@ def build_predictor_abc(e):
     gl(a,18);gl(a,20);a.op(0x66,Q['arr']);sl(a,21)
     gl(a,21);a.br(0x12,'dead_next')
     gl(a,21);a.op(0x66,Q['squadI']);gl(a,16);a.br(0x14,'dead_next')
-    gl(a,17);gl(a,21);a.op(0x46,Q['indexOf'],1);sl(a,23)
+    gl(a,17);gl(a,21);a.op(0x46,Q['vectorIndexOf'],1);sl(a,23)
     gl(a,23);pbyte(a,0);a.br(0x15,'dead_next')
-    gl(a,17);gl(a,23);pbyte(a,1);a.op(0x4f,Q['splice'],2)
+    gl(a,17);gl(a,23);pbyte(a,1);a.op(0x4f,Q['vectorSplice'],2)
     a.mark('dead_next');a.op(0xc2,20)
     a.mark('dead_guard');gl(a,20);gl(a,18);a.op(0x66,Q['length']);a.br(0x15,'dead_loop')
     gl(a,11);gl(a,17);a.op(0x4f,Q['push'],1)
